@@ -1,0 +1,78 @@
+{
+  "groups": {
+    "csharp": [
+      "ms-dotnettools.csharp"
+    ],
+    "unity": [
+      "ms-dotnettools.csdevkit",
+      "visualstudiotoolsforunity.vstuc"
+    ],
+    "web": [
+      "dbaeumer.vscode-eslint",
+      "esbenp.prettier-vscode"
+    ],
+    "python": [
+      "ms-python.python"
+    ]
+  },
+  "presets": {
+    "review": {
+      "groups": [],
+      "settings": {}
+    },
+    "unity": {
+      "groups": [
+        "csharp",
+        "unity"
+      ],
+      "settings": {
+        "files.exclude": {
+          "**/*.meta": true,
+          "**/Library": true,
+          "**/Temp": true,
+          "**/obj": true,
+          "**/Logs": true,
+          "**/UserSettings": true,
+          "HybridCLRData": true,
+          "*.csproj": true,
+          "*.sln": true,
+          "*.slnx": true
+        },
+        "search.exclude": {
+          "**/*.meta": true,
+          "**/Library": true,
+          "**/Temp": true,
+          "**/obj": true,
+          "**/Logs": true,
+          "**/UserSettings": true,
+          "HybridCLRData": true,
+          "*.csproj": true,
+          "*.sln": true,
+          "*.slnx": true
+        }
+      }
+    },
+    "dotnet": {
+      "groups": [
+        "csharp"
+      ],
+      "settings": {}
+    },
+    "web": {
+      "groups": [
+        "web"
+      ],
+      "settings": {
+        "editor.tabSize": 2
+      }
+    },
+    "python": {
+      "groups": [
+        "python"
+      ],
+      "settings": {
+        "editor.tabSize": 4
+      }
+    }
+  }
+}

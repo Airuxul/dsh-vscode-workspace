@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "VS Code workspace",
+    "description": "Open a local VS Code Web project in DSH’s right Sidebar and append selected code to the current draft with Ctrl+L."
+  }
+}

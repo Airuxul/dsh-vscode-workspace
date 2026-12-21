@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-vscode-workspace
+      name: '@local/dsh-vscode-workspace'
+      config: {}

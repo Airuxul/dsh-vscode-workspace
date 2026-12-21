@@ -1,0 +1,40 @@
+{
+  "name": "dsh-vscode-workspace-bridge",
+  "displayName": "DSH VS Code Workspace Bridge",
+  "description": "Open project files and send selected code to a DSH draft.",
+  "publisher": "dsh",
+  "version": "1.0.0",
+  "engines": { "vscode": "^1.95.0" },
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": { "untrustedWorkspaces": { "supported": true } },
+  "main": "./extension.cjs",
+  "contributes": {
+    "commands": [
+      { "command": "dshWorkspace.addSelection", "title": "DSH: 将选中代码添加到草稿" },
+      { "command": "dshWorkspace.addFile", "title": "DSH: 将当前文件添加到草稿" },
+      { "command": "dshWorkspace.navigate", "title": "DSH: 跳到修改位置" }
+    ],
+    "menus": {
+      "editor/context": [
+        { "command": "dshWorkspace.addSelection", "when": "isWeb && editorHasSelection && !editorHasMultipleSelections", "group": "navigation@89" }
+      ]
+    },
+    "keybindings": [
+      { "key": "ctrl+l", "command": "dshWorkspace.addSelection", "when": "isWeb && editorTextFocus && dshWorkspace.selectionReady && !terminalFocus" }
+    ],
+    "configurationDefaults": {
+      "workbench.sideBar.location": "right",
+      "workbench.activityBar.compact": true,
+      "window.commandCenter": false,
+      "workbench.layoutControl.enabled": false,
+      "breadcrumbs.enabled": false,
+      "extensions.ignoreRecommendations": true,
+      "workbench.secondarySideBar.defaultVisibility": "hidden",
+      "window.density.editorTabHeight": "compact",
+      "workbench.startupEditor": "none",
+      "editor.minimap.enabled": false,
+      "diffEditor.useInlineViewWhenSpaceIsLimited": true
+    }
+  }
+}
