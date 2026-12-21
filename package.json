@@ -4,32 +4,47 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./index.js",
-    "./client": "./client.js",
+    ".": "./dist/host.js",
+    "./client": "./dist/client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
-    "index.js",
-    "client.js",
+    "dist",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "docs",
-    "plugins/vscode-workspace/skills/vscode-workspace/bridge",
-    "plugins/vscode-workspace/skills/vscode-workspace/scripts"
+    "docs"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
       "inject": [
+        "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-sidebar-right",
         "@deepseek-ai/dsh-client-ui-sidebar-browser"
       ]
     }
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test --test-isolation=none tests/*.test.ts",
+    "build": "node scripts/build.mjs",
+    "verify": "npm run check && npm test && npm run build && node scripts/smoke.mjs",
+    "format": "prettier --write src tests scripts tsconfig.json"
+  },
+  "prettier": {"singleQuote":true,"semi":false,"printWidth":105},
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/vscode": "^1.95.0",
+    "esbuild": "^0.28.1",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3"
   }
 }

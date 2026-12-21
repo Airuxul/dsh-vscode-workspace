@@ -1,0 +1,213 @@
+import { workspaceApi, type State } from './api.ts'
+import { installDrop } from './drag.ts'
+import { installRecovery } from './recovery.ts'
+import { referenceSource } from './references.ts'
+import { selectionReceiver } from './selections.ts'
+import { composer, type Context, type Dispose, type ReactApi, type Translate } from './types.ts'
+
+const messages = {
+  zh: {
+    title: '在 DSH 右侧栏打开当前项目的 VS Code Web',
+    opening: '正在打开…',
+    notStarted: '请先让 DSH 启动当前项目的 VS Code Web。',
+    added: '已追加到草稿',
+    unavailable: 'VS Code Web 暂时不可用',
+    dropHint: '松开以引用文件',
+    dropFailed: '未能添加工作区文件，请检查文件路径和当前草稿。',
+  },
+  en: {
+    title: 'Open VS Code Web in the right sidebar',
+    opening: 'Opening…',
+    notStarted: 'Ask DSH to start VS Code Web for this project first.',
+    added: 'Added to draft',
+    unavailable: 'VS Code Web is unavailable',
+    dropHint: 'Drop to reference files',
+    dropFailed: 'Could not add references. Check the workspace paths and draft.',
+  },
+}
+
+function control(react: ReactApi, ctx: Context, t: Translate) {
+  const receive = selectionReceiver()
+  const h = react.createElement
+  return function WorkspaceControl({ sessionId }: { sessionId: string }) {
+    const [status, setStatus] = react.useState('')
+    const [dragging, setDragging] = react.useState(false)
+    const open = react.useRef<(() => Promise<void>) | null>(null)
+
+    react.useEffect(() => {
+      const controller = new AbortController()
+      const api = workspaceApi(ctx.connection.rpc, sessionId, controller.signal)
+      const mounted = ctx.sidebarRight.mounted
+      const active = () => !controller.signal.aborted && mounted.getSnapshot() === sessionId
+      let state: State | undefined
+      let refreshAt = 0
+      let timer: number
+      let feedback: number
+      let drop: { dispose: Dispose; current: () => boolean } | undefined
+      let busy = false
+      const report = (key: string) => {
+        window.clearTimeout(feedback)
+        setStatus(key)
+        if (key && key !== 'opening') feedback = window.setTimeout(() => setStatus(''), 4500)
+      }
+      const reset = () => {
+        state = undefined
+        refreshAt = 0
+        drop?.dispose()
+        drop = undefined
+      }
+      const schedule = (delay: number) => {
+        window.clearTimeout(timer)
+        if (active()) timer = window.setTimeout(poll, delay)
+      }
+      async function poll() {
+        if (busy || !active()) return
+        busy = true
+        let delay = 4000
+        try {
+          if (drop && !drop.current()) reset()
+          const target = composer(ctx, sessionId)
+          if (!target || document.hidden) {
+            delay = 1500
+            return
+          }
+          const current = () => active() && target.current()
+          if (!state || Date.now() >= refreshAt) {
+            const next = await api.state()
+            if (!current()) return
+            if (!next.running || next.origin !== state?.origin || next.root !== state?.root) reset()
+            state = next
+            refreshAt = Date.now() + (next.running ? 30_000 : 4000)
+          }
+          if (!state.running) return
+          if (state.origin && !drop) {
+            const dispose = installDrop(
+              state.origin,
+              state.root,
+              api,
+              target.input,
+              current,
+              setDragging,
+              t('dropFailed'),
+            )
+            drop = { current, dispose }
+          }
+          await receive(api, state.root, target.input, current, () => report('added'))
+          delay = 500
+        } catch {
+          // Back off on a stopped server or lost connection. Don't throw from a timer.
+          reset()
+          delay = 1500
+        } finally {
+          busy = false
+          schedule(delay)
+        }
+      }
+      open.current = async () => {
+        const target = composer(ctx, sessionId)
+        if (!target || !active()) return
+        const current = () => active() && target.current()
+        report('opening')
+        try {
+          const currentState = await api.state()
+          if (!current()) return
+          if (!currentState.running) return report('notStarted')
+          const { url } = await api.url()
+          if (!current()) return
+          ctx.sidebarRight.openTab('browser', { params: { url } })
+          report('')
+          refreshAt = 0
+          schedule(0)
+        } catch {
+          if (current()) report('unavailable')
+        } finally {
+          if (active() && !current()) report('')
+        }
+      }
+      const unsubscribe = mounted.subscribe(() => {
+        reset()
+        report('')
+        schedule(0)
+      })
+      report('')
+      schedule(0)
+      return () => {
+        controller.abort()
+        open.current = null
+        unsubscribe()
+        reset()
+        window.clearTimeout(timer)
+        window.clearTimeout(feedback)
+      }
+    }, [sessionId])
+
+    return h(
+      'span',
+      { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+      h(
+        'button',
+        {
+          type: 'button',
+          onClick: () => void open.current?.(),
+          title: t('title'),
+          disabled: status === 'opening',
+          style: {
+            color: 'var(--dsw-alias-label-primary)',
+            background: 'transparent',
+            cursor: 'pointer',
+            border: '1px solid var(--dsw-alias-border-l1)',
+            borderRadius: 8,
+            padding: '5px 9px',
+            font: 'inherit',
+          },
+        },
+        'VS Code',
+      ),
+      dragging || status
+        ? h(
+            'span',
+            {
+              role: 'status',
+              style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12, maxWidth: 220 },
+            },
+            t(dragging ? 'dropHint' : status),
+          )
+        : null,
+    )
+  }
+}
+
+interface Loader {
+  load(module: {
+    id: string
+    factory(require: (name: 'react') => ReactApi): { inject: string[]; apply(ctx: Context): void }
+  }): void
+}
+const loader = (window as Window & typeof globalThis & { __ModuleLoader__: Loader }).__ModuleLoader__
+loader.load({
+  id: '@local/dsh-vscode-workspace',
+  factory(require) {
+    const react = require('react')
+    return {
+      inject: ['slots', 'sidebarRight', 'sessions', 'locale', 'connection'],
+      apply(ctx) {
+        const namespace = 'dshVscodeWorkspace'
+        ctx.effect(() => ctx.locale.register(namespace, messages), 'VS Code locale')
+        ctx.inject(['shortcuts'], (scope) =>
+          scope.effect(() => installRecovery(scope.shortcuts), 'Restore legacy shortcut lease'),
+        )
+        ctx.inject(['inputTriggers'], (scope) =>
+          scope.effect(
+            () => scope.inputTriggers.registerSource(referenceSource),
+            'VS Code reference codec',
+          ),
+        )
+        const view = control(react, ctx, ctx.locale.bind(namespace))
+        const name = 'conversation.input.left'
+        ctx.slots.inject(name, () =>
+          ctx.slots.register({ name, id: 'dsh-vscode-workspace', order: 8 }, view),
+        )
+      },
+    }
+  },
+})

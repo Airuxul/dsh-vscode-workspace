@@ -1,44 +1,47 @@
 # DSH VS Code Web 工作区
 
-为 DSH 增加本机 VS Code Web 工作区体验：在会话工作区启动或复用 VS Code Server，通过 Composer 旁的 **VS Code** 按钮在 DSH 右侧栏 Browser 打开；在编辑器中选中项目代码后按 **Ctrl+L**，文件相对路径、行号和选区会追加到当前 DSH 草稿。引用进入草稿后由用户检查并手动发送。
+在 DSH 右侧栏打开当前项目的 VS Code Web，把文件、文件夹或选中代码作为原生引用加入草稿。插件不会自动发送消息。
+
+## 构建和安装
+
+运行环境：Windows、微软 VS Code（`bin` 在 PATH 中）、启用了右侧栏 Browser 的 DSH。开发使用 Node.js 24 和 npm；构建产物不依赖第三方 npm 运行库。接口按 DSH 0.3.0-rc.4 核对。
+
+```sh
+npm ci
+npm run verify
+```
+
+`verify` 依次运行严格类型检查、Node 测试、esbuild 打包和入口检查。`dist/` 不进 Git，首次安装或更新源码后必须重新构建。然后在 DSH **Plugins → Add plugin** 选择仓库根目录。更新前先保存 VS Code 工作并停止旧服务；重新安装后再执行 `start`，确保项目内桥接扩展同步。
 
 ## 使用
 
-1. 安装本仓库根目录的 DSH bundle `@local/dsh-vscode-workspace`。
-2. 在目标 DSH 会话中调用 `dsh_vscode_workspace`，`action: "start"`；`root` 可省略以使用该 Session 的工作目录，也可传入绝对项目路径。
-3. 点击 Composer 左侧的 **VS Code** 按钮，在右侧栏打开本地 VS Code Web。
-4. 在项目文件中选中代码，按 **Ctrl+L**。VS Code 状态栏和 DSH Composer 会显示传递状态；只追加草稿，不会自动发送。DSH 草稿里显示为一个原生引用芯片，例如 `ViewController.cs L15-17`，文件图标加文件名和行范围，一行即可读完。芯片通过插件的 `dsh-vscode-code` 引用源保存代码并在提交时序列化；模型仍收到 `@绝对路径` 和带语言标记的围栏代码块。VS Code Web 容器默认处于受限模式，桥接扩展声明支持受限工作区，不要求先授予工作区信任。
+1. 在目标会话调用 `dsh_vscode_workspace`，`action: "start"`。首次使用需先明确接受 [Microsoft VS Code Server 许可](https://aka.ms/vscode-server-license)，之后才可传 `acceptLicense: true`。启动时可能下载 VS Code Server 和预设扩展。
+2. 点击输入框旁的 **VS Code**。按钮和草稿只使用当前会话目录；若工具显式传入不同的 `root`，请切到相应工作目录的会话。传入 Unity 父目录时会识别其 `Client` 子项目。
+3. 在项目文件中选中代码，按 **Ctrl+L**，或从编辑器右键菜单选择 **DSH: 将选中代码添加到草稿**。也可以点击状态栏文件名，或从桌面端 VS Code 资源管理器拖放文件和文件夹到输入区。提交前请检查草稿。
+4. 保存工作后使用 `stop`。它会终止服务进程树并移除连接令牌，不会删除预设或已安装扩展。
 
-同一工具支持 `status`、`stop`、`open`、`search`、`changes`、`diff`、`definition`、`context`、`selection`、`active`、`layout`、`unity` 和 `profile` 操作。`open`、`search`、`diff`、`definition`、`profile` 按工具参数读取路径或设置预设。
+插件不再随焦点变化修改全局快捷键。桌面端可能优先处理某些快捷键；升级时仅尝试恢复旧版租约中仍被置空的绑定，不覆盖用户的新配置。
 
-## 快捷键边界
+## 工具操作
 
-Windows 桌面端的 DSH 快捷键在 Electron 主进程的 `before-input-event` 阶段优先于内嵌页面，DSH 没有按 webview 区分的绑定。插件因此按焦点隔离键盘归属：
+- `start`、`status`、`stop`：管理本地服务器。`profile` 不带 `choice` 查看预设，指定 `auto`、`unity`、`dotnet`、`web`、`python`、`review` 可切换。切换扩展集前先停止服务。
+- `open`（`file`、可选 `line`）、`definition`（`file`、`line`、`column`）、`diff`（`file`、`other`）、`search`（`query`）、`locations`（`items: [{file,line}]`，1–30 项）：使用项目相对路径，行列从 1 开始。
+- `active`、`selection`、`context`、`changes`、`layout`、`unity`：查看编辑器上下文、源码管理、布局或 Unity 状态。编辑器操作需要在右侧栏中打开对应工作区。
 
-- 焦点在这个项目的 VS Code Web 页面内时，暂时停用 DSH 的可配置快捷键，所有按键交给 VS Code，包括 `Ctrl+P` 快速打开、`Ctrl+B`、`Ctrl+T`、`Ctrl+W` 等。
-- 焦点回到 DSH 会话、输入框或其他页面时，恢复原来的 DSH 快捷键；`Ctrl+P` 仍打开 DSH 文件页，用户自定义的 DSH 键位也原样恢复。
-- 临时停用的 DSH 绑定及原值记录在本机渲染进程的租约中。插件被卸载、热重载或上次退出时焦点仍在 VS Code，下一次加载会恢复遗留绑定，不会永久改掉 DSH 的全局快捷键。
+## 模块和边界
 
-## 文件拖放
+| 源码 | 责任 | 构建入口 |
+| --- | --- | --- |
+| `src/host` | 工具、所有者 RPC、工作区互斥和文件通信 | `dist/host.js` |
+| `src/host/server` | 异步进程、许可、预设、扩展安装 | 合入 Host |
+| `src/client` | Composer、引用编解码、WebView 拖放、旧快捷键恢复 | `dist/client.js` |
+| `src/bridge` | VS Code 命令、导航、选区和队列监听 | `dist/bridge/extension.cjs` |
+| `src/shared` | 命令协议、选区期限、真实路径边界 | 按需打包 |
 
-VS Code 资源管理器拖出文件时写入的是 `ResourceURLs`、`CodeFiles`、`application/vnd.code.uri-list` 等 VS Code 内部类型，而 DSH 的通用外部文件拖放只识别操作系统的 `Files` 或 DSH 自己的拖拽令牌，因此直接拖不会生效。
+新增编辑器操作时，先调整 `src/shared/protocol.ts`，再完善 Host 参数校验、Bridge 执行器和测试。仅修改 UI 时运行 `npm run build` 重新生成客户端。`npm run format` 统一源码格式。
 
-插件在 VS Code WebView 内捕获这些资源信息，并在 DSH 侧接管拖放到会话输入区的事件：显示落点提示，把路径交给 Host 校验是否属于当前项目，再把通过校验的文件或文件夹作为原生引用芯片追加到 DSH 草稿。支持一次拖入多个文件。只处理当前打开的 VS Code 工作区页面；普通系统文件拖放仍由 DSH 原生逻辑处理。
+Host 和 Client 使用 DSH 认证的 `/api` RPC 通道，Host 限制为 owner 并从会话解析目录。VS Code Server 只监听 `127.0.0.1`；带令牌的 URL 只经打开操作交给客户端，不在工具输出中返回。Browser 可能将该地址保留在本机界面状态中。
 
-## 组成
+工作区数据存放在 `%LOCALAPPDATA%/DshVscodeWorkspace`。每个项目独立管理状态、令牌、日志和队列；预设只切换服务数据和扩展目录。Host 在安装时将固定队列路径写入扩展清单。选区最多 32,768 个 UTF-16 代码单元，有效期 15 秒，认领租约 5 秒，仅原会话可续租。多个会话打开同一目录时，共享该项目服务和队列；请在目标会话中操作。
 
-- DSH bundle：注册 `dsh_vscode_workspace` 工具、本机 DSH API 路由和 Composer 按钮。
-- VS Code Web 扩展：按项目安装到独立的 VS Code Server 数据目录，提供 Ctrl+L、文件引用和工作区导航。
-- DSH 右侧栏 Browser：使用 DSH 内置浏览器承载 VS Code Web。
-
-VS Code Server 只绑定 `127.0.0.1`，每个项目使用独立连接令牌和工作区数据目录。连接令牌仅从经过 DSH 身份验证的本机 API 返回给当前 DSH 客户端，不放入模型可见的工具结果；DSH Browser 会把已打开的地址保存在本机界面状态中。停止服务会删除令牌，下次启动时重新生成。选区大小上限为 32,768 个 UTF-16 代码单元，请求在 15 秒后过期。VS Code 扩展只允许与当前工作目录匹配的单文件夹 Web 工作区传递项目内文件。
-
-首次启动 VS Code Server 需要接受微软许可。启动器不会自动接受；若当前计算机尚未记录许可接受状态，启动操作会返回许可提示。
-
-## 预设
-
-自动识别 Unity、.NET、Web 和 Python 工程，并安装相应的 VS Code 扩展组。用户可通过 `profile` 操作选择 `auto`、`unity`、`dotnet`、`web`、`python` 或 `review`。项目自己的 VS Code 设置优先于插件的默认布局设置。
-
-## 本地安装
-
-在 DSH 的 **Plugins** 页面使用 **Add plugin**，选择本仓库目录。VS Code Web 扩展由 bundle 在各项目的 Server 数据目录中同步，无需修改微软 VS Code 安装目录。
+自动化测试不启动微软服务。发布前还需手动验证启动和停止、切换非基础预设、Ctrl+L、拖放带空格的目录、切换会话和刷新 WebView。
