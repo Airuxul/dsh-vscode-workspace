@@ -1,6 +1,6 @@
 export const selectionLifetimeMs = 15_000
 export const maxSelection = 32_768
-export const rpcPrefix = 'dsh-vscode-workspace/'
+export const rpcChannel = '/dsh-vscode-workspace'
 export interface SelectionReference {
   title: string
   text: string
@@ -31,8 +31,9 @@ export const editorActions = [
 ] as const
 export type EditorAction = (typeof editorActions)[number]
 export type Location = { file: string; line: number }
+export type OpenTarget = { file: string; line?: number; endLine?: number }
 type Parameters = {
-  open: Location
+  open: OpenTarget
   definition: Location & { column: number }
   search: { query: string }
   diff: { file: string; other: string }

@@ -1,11 +1,65 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { workspaceApi } from '../src/client/api.ts'
+import { workspaceApi, workspaceTabKey } from '../src/client/api.ts'
 import { parsePaths } from '../src/client/drag.ts'
-import { recoverLease } from '../src/client/recovery.ts'
+import { editorPool, openEditor } from '../src/client/editors.ts'
+import { editorShortcutLease, recoverLease } from '../src/client/recovery.ts'
 import { fileReference, packetReference, serialize, type Packet } from '../src/client/references.ts'
 import { selectionReceiver } from '../src/client/selections.ts'
-import type { Input, Shortcuts } from '../src/client/types.ts'
+import type { Context, Input, Shortcuts } from '../src/client/types.ts'
+
+test('A and B keep their own sidebar slots but share one live editor until the last tab closes', () => {
+  let created = 0,
+    disposed = 0
+  const acquire = editorPool(
+    () => ++created,
+    () => disposed++,
+  )
+  const tabs = new Map<string, ReturnType<typeof acquire>>()
+  let active = 'A'
+  const ctx = {
+    workspaces: {
+      list: {
+        getSnapshot: () => ({
+          phase: 'ready',
+          items: [
+            { path: 'C:/game', sessionIds: ['A', 'B'] },
+            { path: 'C:/other', sessionIds: ['C'] },
+          ],
+        }),
+      },
+    },
+    sidebarRight: {
+      openContent(_kind: string, target: { url: string; account: string }, { key }: { key: string }) {
+        const slot = active + key
+        if (!tabs.has(slot)) tabs.set(slot, acquire(target))
+      },
+    },
+  } as unknown as Context
+  const url = 'http://127.0.0.1:51000/?folder=/C:/game&tkn=test'
+  for (active of ['A', 'A', 'B', 'B', 'A']) openEditor(ctx, active, url)
+  assert.equal(tabs.size, 2)
+  assert.equal(created, 1)
+  active = 'C'
+  openEditor(ctx, active, url)
+  assert.equal(created, 2)
+  const [a, b, c] = tabs.values()
+  assert.equal(a.page, b.page)
+  assert.notEqual(a.page, c.page)
+  a.release()
+  assert.equal(disposed, 0)
+  b.release()
+  assert.equal(disposed, 1)
+  c.release()
+  assert.equal(disposed, 2)
+})
+
+test('sidebar reuses a server tab without keying on its token or sharing other ports', () => {
+  const key = workspaceTabKey('http://127.0.0.1:51000/?folder=/C:/game&tkn=first')
+  assert.equal(key, workspaceTabKey('http://127.0.0.1:51000/?tkn=second&folder=/C:/game'))
+  assert.notEqual(key, workspaceTabKey('http://127.0.0.1:51001/'))
+  assert.ok(!key.includes('first'))
+})
 
 const packet = (): Packet => ({
   id: 'packet1',
@@ -69,10 +123,10 @@ test('RPC scopes claims to session and acknowledges the exact lease', async () =
   assert.deepEqual(await api.pending(), { packet: null })
   await api.ack(packet(), 'accepted')
   assert.deepEqual(calls, [
-    ['/api', 'dsh-vscode-workspace/pending', { sessionId: 's' }],
+    ['/dsh-vscode-workspace', 'pending', { sessionId: 's' }],
     [
-      '/api',
-      'dsh-vscode-workspace/ack',
+      '/dsh-vscode-workspace',
+      'ack',
       { sessionId: 's', id: 'packet1', lease: 'lease1', result: 'accepted' },
     ],
   ])
@@ -138,6 +192,48 @@ test('empty, expired, mismatched and switched-session responses never edit draft
     )
   }
   assert.deepEqual(acks, ['failed'])
+})
+
+test('Ctrl+B and Ctrl+P use fresh revisions and restore both bindings after rapid blur', async () => {
+  const binding = { code: 'KeyP', modifiers: ['control'] }
+  for (const custom of [false, true]) {
+    const overrides: Record<string, unknown> = custom ? { quick: binding } : {}
+    let raw: string | null = null
+    const changes: string[] = []
+    const update = editorShortcutLease({
+      runtime: 'desktop', platform: 'windows',
+      catalog: { subscribe: () => () => {}, getSnapshot: () => [
+        { id: 'palette', binding: { ...binding, modifiers: ['control', 'shift'] } },
+        { id: 'pair', binding: { ...binding, secondCode: 'KeyQ' } },
+        { id: 'right', binding: { code: 'KeyB', modifiers: ['control', 'alt'] } },
+        { id: 'sidebar', binding: { ...binding, code: 'KeyB' } },
+        { id: 'quick', binding },
+      ] },
+      config: { subscribe: () => () => {}, getSnapshot: () => ({
+        status: 'ready', revision: changes.length, document: { profiles: { 'desktop:windows': overrides } },
+      }) },
+      async edit(change, revision) {
+        await Promise.resolve()
+        assert.equal(revision, changes.length)
+        changes.push(change.id)
+        if (change.type === 'reset') delete overrides[change.id]
+        else overrides[change.id] = change.binding
+        return { status: 'saved' }
+      },
+    }, {
+      getItem: () => raw,
+      setItem: (_, value) => { raw = value },
+      removeItem: () => { raw = null },
+    })
+    const focused = update(true)
+    const blurred = update(false)
+    await focused
+    assert.deepEqual(overrides, { sidebar: null, quick: null })
+    await blurred
+    assert.deepEqual(changes, ['sidebar', 'quick', 'sidebar', 'quick'])
+    assert.deepEqual(overrides, custom ? { quick: binding } : {})
+    assert.equal(raw, null)
+  }
 })
 
 test('legacy recovery restores only null overrides and retains failed leases', async () => {

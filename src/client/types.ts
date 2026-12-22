@@ -27,6 +27,7 @@ interface SessionScope {
 export interface ReactApi {
   createElement(type: string, props: object, ...children: unknown[]): unknown
   useEffect(effect: () => Dispose, dependencies: readonly unknown[]): void
+  useLayoutEffect(effect: () => Dispose | void, dependencies: readonly unknown[]): void
   useState<T>(initial: T): [T, (value: T) => void]
   useRef<T>(initial: T): { current: T }
 }
@@ -39,9 +40,15 @@ export interface Shortcuts {
     document?: { profiles?: Record<string, Record<string, unknown>> }
   }>
   edit(
-    change: { type: 'reset' | 'set'; id: string; binding?: object },
+    change: { type: 'reset' | 'set'; id: string; binding?: object | null },
     revision: unknown,
   ): Promise<{ status: string }>
+}
+export interface EditorShortcuts extends Shortcuts {
+  catalog: Snapshot<readonly {
+    id: string
+    binding: { code: string; secondCode?: string; modifiers: readonly string[] } | null
+  }[]>
 }
 interface Effects {
   effect(register: () => Dispose, description: string): void
@@ -50,15 +57,24 @@ export interface Context extends Effects {
   connection: { rpc: Rpc }
   sidebarRight: {
     mounted: Snapshot<string | null>
+    openContent(
+      tab: 'vscode-workspace',
+      content: { url: string; account: string },
+      options: { key: string },
+    ): void
     openTab(tab: 'browser', options: { params: { url: string } }): void
+  }
+  sidebarRightTabs: { register(definition: object): Dispose }
+  workspaces: {
+    list: Snapshot<{ phase: string; items: readonly { path: string; sessionIds: readonly string[] }[] }>
   }
   sessions: { scope(id: string): SessionScope | undefined; binding(id: string): unknown }
   locale: { bind(namespace: string): Translate; register(namespace: string, copy: object): Dispose }
   slots: {
     inject(name: string, register: () => Dispose): void
-    register(options: object, view: (props: { sessionId: string }) => unknown): Dispose
+    register<P>(options: object, view: (props: P) => unknown): Dispose
   }
-  inject(keys: ['shortcuts'], run: (scope: Effects & { shortcuts: Shortcuts }) => void): void
+  inject(keys: ['shortcuts'], run: (scope: Effects & { shortcuts: EditorShortcuts }) => void): void
   inject(
     keys: ['inputTriggers'],
     run: (scope: Effects & { inputTriggers: { registerSource(source: object): Dispose } }) => void,

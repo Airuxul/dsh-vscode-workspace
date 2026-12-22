@@ -37,8 +37,9 @@ export class ServerManager {
     return state.port ? { running: true, origin: `http://127.0.0.1:${state.port}` } : { running: true }
   }
 
-  async url(): Promise<string> {
-    return ready(this.paths, await runningState(this.paths))
+  async url(): Promise<string | null> {
+    const state = await runningState(this.paths)
+    return state ? ready(this.paths, state) : null
   }
 
   async profile(choice?: string) {

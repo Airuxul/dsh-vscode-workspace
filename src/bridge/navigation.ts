@@ -1,7 +1,7 @@
 import path from 'node:path'
 import * as vscode from 'vscode'
 import { inside, lineNumber } from '../shared/paths.ts'
-import type { Location } from '../shared/protocol.ts'
+import type { Location, OpenTarget } from '../shared/protocol.ts'
 
 type SymbolEntry = vscode.DocumentSymbol | vscode.SymbolInformation
 
@@ -66,16 +66,35 @@ export async function choices(root: string) {
   return items
 }
 
-export async function reveal(root: string, target: Location) {
+export async function reveal(root: string, target: OpenTarget) {
   const full = inside(root, target.file)
-  const line = lineNumber(target.line)
+  const file = path.relative(root, full)
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(full))
-  if (line > doc.lineCount) throw Error('Line exceeds file length.')
-  const range = doc.lineAt(line - 1).range
-  const editor = await vscode.window.showTextDocument(doc, { preview: false })
-  editor.selection = new vscode.Selection(range.start, range.start)
+  const group = vscode.window.tabGroups.all.find(({ tabs }) =>
+    tabs.some(
+      ({ input }) => input instanceof vscode.TabInputText && input.uri.toString() === doc.uri.toString(),
+    ),
+  )
+  const options = { preview: false, viewColumn: group?.viewColumn }
+  if (target.line === undefined && target.endLine === undefined) {
+    await vscode.window.showTextDocument(doc, options)
+    return { file }
+  }
+  const line = lineNumber(target.line)
+  const endLine = target.endLine === undefined ? line : lineNumber(target.endLine)
+  if (endLine < line || endLine > doc.lineCount) throw Error('Invalid document line range.')
+  const start = doc.lineAt(line - 1).range.start
+  const range = new vscode.Range(start, doc.lineAt(endLine - 1).range.end)
+  const editor = await vscode.window.showTextDocument(doc, options)
+  editor.selection = new vscode.Selection(start, target.endLine === undefined ? start : range.end)
   editor.revealRange(range, vscode.TextEditorRevealType.InCenter)
-  return { file: path.relative(root, full), line }
+  const highlight = vscode.window.createTextEditorDecorationType({
+    isWholeLine: true,
+    backgroundColor: new vscode.ThemeColor('editor.rangeHighlightBackground'),
+  })
+  setTimeout(() => highlight.dispose(), 1800)
+  editor.setDecorations(highlight, [range])
+  return { file, line, endLine: target.endLine }
 }
 
 export function attachNavigation(context: vscode.ExtensionContext, root: string) {

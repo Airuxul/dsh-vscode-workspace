@@ -3,6 +3,7 @@ import * as vscode from 'vscode'
 import { inside } from '../shared/paths.ts'
 import { execute } from './commands.ts'
 import { attachNavigation } from './navigation.ts'
+import { editorPreferences } from './preferences.ts'
 import { installedSettings, listen } from './queue.ts'
 import { attachSelections } from './selections.ts'
 
@@ -12,6 +13,9 @@ export function activate(context: vscode.ExtensionContext) {
   const root = fs.realpathSync.native(folders[0].uri.fsPath)
   const { queue, layoutKeys } = installedSettings(context.extensionPath)
   if (!fs.existsSync(queue)) return
+  const preferences = editorPreferences(queue, () => vscode.workspace.getConfiguration())
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(preferences.save))
+  void preferences.restore().catch((error) => console.error('VS Code preference restore failed', error))
   const locations = attachNavigation(context, root)
   attachSelections(context, root, queue)
   context.subscriptions.push(

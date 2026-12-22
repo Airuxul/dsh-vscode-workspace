@@ -31,7 +31,7 @@ test('first start requires consent before writing data or launching anything', a
   await assert.rejects(manager.start(false), /vscode-server-license/)
   assert.equal(existsSync(manager.paths.home), false)
   assert.deepEqual(await manager.status(), { running: false })
-  await assert.rejects(manager.url(), /No listener/)
+  assert.equal(await manager.url(), null)
 })
 
 test('switching extension sets preserves one IPC queue and workspace log directory', async (t) => {

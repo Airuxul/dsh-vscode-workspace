@@ -8,10 +8,11 @@ export async function sendCommand(
   workspace: { root: string; queue: string },
   command: EditorCommand,
   signal?: AbortSignal,
+  timeoutMs = 15_000,
 ) {
   const file = path.join(workspace.queue, randomUUID() + '.request')
   const reply = file + '.reply'
-  const request: EditorRequest = { ...command, root: workspace.root, expires: Date.now() + 15000 }
+  const request: EditorRequest = { ...command, root: workspace.root, expires: Date.now() + timeoutMs }
   signal?.throwIfAborted()
   try {
     await fs.writeFile(file + '.new', JSON.stringify(request), { flag: 'wx', mode: 0o600 })

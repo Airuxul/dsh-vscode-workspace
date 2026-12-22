@@ -1,11 +1,13 @@
 import { workspaceEntry } from '../shared/paths.ts'
+import { citationCommand } from './citation.ts'
 import { actions, type ToolArgs } from './commands.ts'
+import { sendCommand } from './ipc.ts'
 import { acknowledge, pending } from './selections.ts'
 import { instance, resolveRoot, ServerManager } from './server/index.ts'
 import { execute } from './workspace.ts'
 
-export const inject = ['connection', 'sessions', 'workingDirectory', 'tools']
-import { rpcPrefix as prefix } from '../shared/protocol.ts'
+export const inject = ['connection', 'webServer', 'sessions', 'workingDirectory', 'tools']
+import { rpcChannel } from '../shared/protocol.ts'
 type Dispose = () => void | Promise<void>
 type RpcHandler = (
   endpoint: string,
@@ -16,7 +18,7 @@ type RpcHandler = (
 interface Host {
   effect(setup: () => Dispose, label: string): void
   connection: {
-    rpc: { intercept(channel: '/api', matches: (name: string) => boolean, handler: RpcHandler): Dispose }
+    rpc: { handle(channel: string, handler: RpcHandler): Dispose }
   }
   sessions: { get(id: string): object | undefined }
   workingDirectory: { get(session: object): string }
@@ -34,7 +36,7 @@ export function inspectFiles(root: string, paths: unknown) {
   return { root, files: [...files.values()] }
 }
 
-async function dispatch(ctx: Host, operation: string, payload: unknown) {
+async function dispatch(ctx: Host, operation: string, payload: unknown, signal: AbortSignal) {
   if (!payload || typeof payload !== 'object') throw Error('Invalid request.')
   const body = payload as Record<string, unknown>
   const id = body.sessionId
@@ -50,13 +52,22 @@ async function dispatch(ctx: Host, operation: string, payload: unknown) {
       return { running, origin, root }
     }
     case 'url':
-      return { url: await server.url() }
+      return { root, url: await server.url() }
+    case 'citation-url':
+      citationCommand(root, { root, ...body })
+      return { root, url: await server.url() }
     case 'pending':
       return { packet: pending(workspace, id) }
     case 'ack':
       return acknowledge(workspace, id, body)
     case 'workspace-files':
       return inspectFiles(root, body.paths)
+    case 'citation': {
+      const command = citationCommand(root, body)
+      if (!(await server.status()).origin) throw Error('Start the VS Code workspace first.')
+      // On first click the editor may still be loading its extension host.
+      return sendCommand(workspace, command, signal, 45_000)
+    }
     default:
       throw Error('Unknown workspace operation.')
   }
@@ -101,14 +112,13 @@ const parameters = {
 export function apply(ctx: Host) {
   ctx.effect(
     () =>
-      ctx.connection.rpc.intercept(
-        '/api',
-        (name) => name.startsWith(prefix),
+      ctx.connection.rpc.handle(
+        rpcChannel,
         async (endpoint, payload, signal, peer) => {
           try {
             if (peer?.principal.kind !== 'owner') throw Error('Workspace access requires an owner.')
             signal.throwIfAborted()
-            return { ok: true, value: await dispatch(ctx, endpoint.slice(prefix.length), payload) }
+            return { ok: true, value: await dispatch(ctx, endpoint, payload, signal) }
           } catch (error) {
             return {
               ok: false,
@@ -128,7 +138,7 @@ export function apply(ctx: Host) {
       ctx.tools.register({
         name: 'dsh_vscode_workspace',
         description:
-          'Manage a local VS Code Web workspace. Open via the matching session’s Sidebar. Positions are one-based; locations accepts items.',
+          'Manage a local VS Code Web workspace. For code citations use inline Markdown links like [Foo.cs:12](<C:/project/Foo.cs#L12>) or [Foo.cs:12–20](<C:/project/Foo.cs#L12-L20>) with real absolute workspace paths and one-based lines. Do not call open or locations just to cite code; the user clicks to navigate.',
         parameters,
         output: {
           schema: {

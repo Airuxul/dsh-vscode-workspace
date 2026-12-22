@@ -103,7 +103,7 @@ test('conflicting operations are rejected, failed operations release their lock'
 test('RPC only serves owner requests for a live session and uses its working directory', async (t) => {
   const { root } = fixture(t)
   type Host = Parameters<typeof apply>[0]
-  let handler!: Parameters<Host['connection']['rpc']['intercept']>[2]
+  let handler!: Parameters<Host['connection']['rpc']['handle']>[1]
   apply({
     effect: (setup) => {
       setup()
@@ -113,9 +113,8 @@ test('RPC only serves owner requests for a live session and uses its working dir
     workingDirectory: { get: () => root },
     connection: {
       rpc: {
-        intercept: (channel, matches, h) => {
-          assert.equal(channel, '/api')
-          assert.ok(!matches('unrelated'))
+        handle: (channel, h) => {
+          assert.equal(channel, '/dsh-vscode-workspace')
           handler = h
           return () => {}
         },
@@ -124,7 +123,7 @@ test('RPC only serves owner requests for a live session and uses its working dir
   })
   const call = (kind: string, sessionId: string) =>
     handler(
-      'dsh-vscode-workspace/workspace-files',
+      'workspace-files',
       { sessionId, root: 'ignored', paths: ['a.ts'] },
       new AbortController().signal,
       { principal: { kind } },

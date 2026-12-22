@@ -1,6 +1,8 @@
 import { workspaceApi, type State } from './api.ts'
+import { installEditors, openEditor } from './editors.ts'
 import { installDrop } from './drag.ts'
-import { installRecovery } from './recovery.ts'
+import { installCitations, type ChatProps, type Citation } from './citations.ts'
+import { installShortcuts } from './recovery.ts'
 import { referenceSource } from './references.ts'
 import { selectionReceiver } from './selections.ts'
 import { composer, type Context, type Dispose, type ReactApi, type Translate } from './types.ts'
@@ -12,6 +14,7 @@ const messages = {
     notStarted: '请先让 DSH 启动当前项目的 VS Code Web。',
     added: '已追加到草稿',
     unavailable: 'VS Code Web 暂时不可用',
+    citationFailed: '无法跳转，请检查工作区、文件、行号和 VS Code 连接。',
     dropHint: '松开以引用文件',
     dropFailed: '未能添加工作区文件，请检查文件路径和当前草稿。',
   },
@@ -21,6 +24,7 @@ const messages = {
     notStarted: 'Ask DSH to start VS Code Web for this project first.',
     added: 'Added to draft',
     unavailable: 'VS Code Web is unavailable',
+    citationFailed: 'Check the workspace, file, line and VS Code connection.',
     dropHint: 'Drop to reference files',
     dropFailed: 'Could not add references. Check the workspace paths and draft.',
   },
@@ -29,7 +33,10 @@ const messages = {
 function control(react: ReactApi, ctx: Context, t: Translate) {
   const receive = selectionReceiver()
   const h = react.createElement
-  return function WorkspaceControl({ sessionId }: { sessionId: string }) {
+  return function WorkspaceControl({ sessionId, useChat }: ChatProps) {
+    const nodes = useChat(snapshot => snapshot.nodes)
+    const store = react.useRef(nodes)
+    react.useLayoutEffect(() => { store.current = nodes }, [nodes])
     const [status, setStatus] = react.useState('')
     const [dragging, setDragging] = react.useState(false)
     const open = react.useRef<(() => Promise<void>) | null>(null)
@@ -45,6 +52,7 @@ function control(react: ReactApi, ctx: Context, t: Translate) {
       let feedback: number
       let drop: { dispose: Dispose; current: () => boolean } | undefined
       let busy = false
+      let opening = false
       const report = (key: string) => {
         window.clearTimeout(feedback)
         setStatus(key)
@@ -61,7 +69,7 @@ function control(react: ReactApi, ctx: Context, t: Translate) {
         if (active()) timer = window.setTimeout(poll, delay)
       }
       async function poll() {
-        if (busy || !active()) return
+        if (busy || opening || !active()) return
         busy = true
         let delay = 4000
         try {
@@ -74,7 +82,7 @@ function control(react: ReactApi, ctx: Context, t: Translate) {
           const current = () => active() && target.current()
           if (!state || Date.now() >= refreshAt) {
             const next = await api.state()
-            if (!current()) return
+            if (!current() || opening || Date.now() < refreshAt) return
             if (!next.running || next.origin !== state?.origin || next.root !== state?.root) reset()
             state = next
             refreshAt = Date.now() + (next.running ? 30_000 : 4000)
@@ -103,27 +111,39 @@ function control(react: ReactApi, ctx: Context, t: Translate) {
           schedule(delay)
         }
       }
-      open.current = async () => {
+      async function show(citation?: Citation) {
         const target = composer(ctx, sessionId)
-        if (!target || !active()) return
+        if (!active()) return
+        if (!target) return report('unavailable')
+        if (opening) return
         const current = () => active() && target.current()
+        opening = true
         report('opening')
         try {
-          const currentState = await api.state()
+          const { root, url } = await api.url(citation)
           if (!current()) return
-          if (!currentState.running) return report('notStarted')
-          const { url } = await api.url()
-          if (!current()) return
-          ctx.sidebarRight.openTab('browser', { params: { url } })
-          report('')
-          refreshAt = 0
-          schedule(0)
-        } catch {
-          if (current()) report('unavailable')
+          const origin = url ? new URL(url).origin : undefined
+          if (!url || origin !== state?.origin || root !== state?.root) reset()
+          state = { root, running: !!url, origin }
+          refreshAt = Date.now() + (url ? 30_000 : 4000)
+          if (!url) return report('notStarted')
+          openEditor(ctx, sessionId, url)
+          if (citation && current()) await api.citation(root, citation)
+          if (current()) report('')
+        } catch (error) {
+          if (current()) {
+            report(citation ? '' : 'unavailable')
+            if (citation) target.input.notify('error', t('citationFailed') + (error instanceof Error ? ' ' + error.message : ''))
+          }
         } finally {
+          opening = false
+          schedule(0)
           if (active() && !current()) report('')
         }
       }
+      open.current = show
+      const stopLinks = installCitations({ get: key => active() ? store.current.get(key) : undefined },
+        () => state?.root, target => void show(target))
       const unsubscribe = mounted.subscribe(() => {
         reset()
         report('')
@@ -133,6 +153,7 @@ function control(react: ReactApi, ctx: Context, t: Translate) {
       schedule(0)
       return () => {
         controller.abort()
+        stopLinks()
         open.current = null
         unsubscribe()
         reset()
@@ -189,12 +210,13 @@ loader.load({
   factory(require) {
     const react = require('react')
     return {
-      inject: ['slots', 'sidebarRight', 'sessions', 'locale', 'connection'],
+      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'workspaces', 'sessions', 'locale', 'connection'],
       apply(ctx) {
         const namespace = 'dshVscodeWorkspace'
         ctx.effect(() => ctx.locale.register(namespace, messages), 'VS Code locale')
+        installEditors(react, ctx, ctx.locale.bind(namespace))
         ctx.inject(['shortcuts'], (scope) =>
-          scope.effect(() => installRecovery(scope.shortcuts), 'Restore legacy shortcut lease'),
+          scope.effect(() => installShortcuts(scope.shortcuts), 'VS Code shortcuts'),
         )
         ctx.inject(['inputTriggers'], (scope) =>
           scope.effect(
