@@ -42,6 +42,23 @@ interface DesktopBrowser {
   onOpenRequested(lease: string, listener: (url: string) => void): Dispose
 }
 
+// Runs in the guest, not the DSH page. VS Code saves explicit choices in both
+// localStorage and a persistent cookie; only supply a session default when absent.
+export function editorLocaleScript(origin: string) {
+  return `(() => {
+    if (location.origin !== ${JSON.stringify(origin)} ||
+        !document.getElementById('vscode-workbench-web-configuration')) return;
+    const key = 'vscode.nls.locale';
+    const hasLocale = () => /(?:^|;\\s*)vscode\\.nls\\.locale=[^;]+/.test(document.cookie);
+    if (hasLocale()) return;
+    const preferred = localStorage.getItem(key) || 'en';
+    if (!/^[a-z0-9-]+$/i.test(preferred)) return;
+    document.cookie = key + '=' + preferred + '; Path=/; SameSite=Lax';
+    const translated = document.querySelector('script[src*="/nls/"][src$="/nls.messages.js"]');
+    if (hasLocale() && Boolean(translated) !== !preferred.startsWith('en')) location.reload();
+  })()`
+}
+
 function mountPage(host: HTMLElement, target: Target, ctx: Context, t: Translate) {
   const url = new URL(target.url)
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port)
@@ -78,6 +95,7 @@ function mountPage(host: HTMLElement, target: Target, ctx: Context, t: Translate
       signal.addEventListener('abort', release, { once: true })
       const guest = document.createElement('webview') as HTMLElement & {
         loadURL(url: string, options: { extraHeaders: string }): Promise<void>
+        executeJavaScript(script: string): Promise<unknown>
       }
       guest.style.cssText = style
       guest.dataset.sidebarBrowserFrame = 'webview'
@@ -91,10 +109,21 @@ function mountPage(host: HTMLElement, target: Target, ctx: Context, t: Translate
         if (!host.hidden) ctx.sidebarRight.openTab('browser', { params: { url } })
       })
       signal.addEventListener('abort', stop, { once: true })
-      // VS Code Web selects its NLS bundle from Accept-Language, not the locale query string.
+      // loadURL headers only cover initial navigation. Reload uses VS Code's locale cookie.
       guest.addEventListener(
         'dom-ready',
-        () => void guest.loadURL(url.href, { extraHeaders: 'Accept-Language: en\r\n' }).catch(fail),
+        () => {
+          guest.addEventListener(
+            'dom-ready',
+            () => {
+              void guest.executeJavaScript(editorLocaleScript(url.origin)).catch(() => {
+                if (!signal.aborted) console.warn('VS Code display language unavailable')
+              })
+            },
+            { signal },
+          )
+          void guest.loadURL(url.href, { extraHeaders: 'Accept-Language: en\r\n' }).catch(fail)
+        },
         { once: true, signal },
       )
       host.append(guest)

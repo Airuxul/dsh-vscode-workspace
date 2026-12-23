@@ -35,15 +35,6 @@
         "title": "DSH: 跳到修改位置"
       }
     ],
-    "menus": {
-      "editor/context": [
-        {
-          "command": "dshWorkspace.addSelection",
-          "when": "isWeb && editorHasSelection && !editorHasMultipleSelections",
-          "group": "navigation@89"
-        }
-      ]
-    },
     "keybindings": [
       {
         "key": "ctrl+l",

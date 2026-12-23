@@ -1,12 +1,51 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { workspaceApi, workspaceTabKey } from '../src/client/api.ts'
 import { parsePaths } from '../src/client/drag.ts'
-import { editorPool, openEditor } from '../src/client/editors.ts'
-import { editorShortcutLease, recoverLease } from '../src/client/recovery.ts'
+import { editorLocaleScript, editorPool, openEditor } from '../src/client/editors.ts'
+import { installShortcuts, recoverLease } from '../src/client/recovery.ts'
 import { fileReference, packetReference, serialize, type Packet } from '../src/client/references.ts'
 import { selectionReceiver } from '../src/client/selections.ts'
 import type { Context, Input, Shortcuts } from '../src/client/types.ts'
+
+test('Web reload defaults to English without replacing a chosen display language', () => {
+  const origin = 'http://127.0.0.1:51000'
+  const script = editorLocaleScript(origin)
+  let reloads = 0
+  const document = {
+    cookie: '',
+    getElementById: () => ({}),
+    querySelector: () => false,
+  }
+  const load = (saved: string | null = null, page = origin) =>
+    runInNewContext(script, {
+      location: { origin: page, reload: () => reloads++ },
+      localStorage: { getItem: () => saved },
+      document,
+    })
+  load(null, 'https://example.com')
+  assert.equal(document.cookie, '')
+  load()
+  assert.equal(document.cookie, 'vscode.nls.locale=en; Path=/; SameSite=Lax')
+  load()
+  assert.equal(reloads, 0)
+  for (const locale of ['zh-cn', 'en']) {
+    const cookie = `other=value; vscode.nls.locale=${locale}`
+    document.cookie = cookie
+    load(locale)
+    assert.equal(document.cookie, cookie)
+  }
+  document.cookie = ''
+  load('zh-cn')
+  assert.match(document.cookie, /^vscode.nls.locale=zh-cn;/)
+  assert.equal(reloads, 1)
+  document.cookie = ''
+  document.querySelector = () => true
+  load()
+  load()
+  assert.equal(reloads, 2)
+})
 
 test('A and B keep their own sidebar slots but share one live editor until the last tab closes', () => {
   let created = 0,
@@ -194,46 +233,58 @@ test('empty, expired, mismatched and switched-session responses never edit draft
   assert.deepEqual(acks, ['failed'])
 })
 
-test('Ctrl+B and Ctrl+P use fresh revisions and restore both bindings after rapid blur', async () => {
-  const binding = { code: 'KeyP', modifiers: ['control'] }
-  for (const custom of [false, true]) {
-    const overrides: Record<string, unknown> = custom ? { quick: binding } : {}
-    let raw: string | null = null
-    const changes: string[] = []
-    const update = editorShortcutLease({
-      runtime: 'desktop', platform: 'windows',
-      catalog: { subscribe: () => () => {}, getSnapshot: () => [
-        { id: 'palette', binding: { ...binding, modifiers: ['control', 'shift'] } },
-        { id: 'pair', binding: { ...binding, secondCode: 'KeyQ' } },
-        { id: 'right', binding: { code: 'KeyB', modifiers: ['control', 'alt'] } },
-        { id: 'sidebar', binding: { ...binding, code: 'KeyB' } },
-        { id: 'quick', binding },
-      ] },
-      config: { subscribe: () => () => {}, getSnapshot: () => ({
-        status: 'ready', revision: changes.length, document: { profiles: { 'desktop:windows': overrides } },
-      }) },
-      async edit(change, revision) {
-        await Promise.resolve()
-        assert.equal(revision, changes.length)
-        changes.push(change.id)
-        if (change.type === 'reset') delete overrides[change.id]
-        else overrides[change.id] = change.binding
-        return { status: 'saved' }
-      },
-    }, {
-      getItem: () => raw,
-      setItem: (_, value) => { raw = value },
-      removeItem: () => { raw = null },
-    })
-    const focused = update(true)
-    const blurred = update(false)
-    await focused
-    assert.deepEqual(overrides, { sidebar: null, quick: null })
-    await blurred
-    assert.deepEqual(changes, ['sidebar', 'quick', 'sidebar', 'quick'])
-    assert.deepEqual(overrides, custom ? { quick: binding } : {})
-    assert.equal(raw, null)
+test('native suppression follows only visible VS Code focus without editing preferences', (t) => {
+  const calls: boolean[] = []
+  const origin = 'http://127.0.0.1:51000'
+  let url = 'about:blank'
+  let hidden = false
+  const view = {
+    matches: () => true, dataset: { vscodeOrigin: origin }, parentElement: {},
+    closest: () => hidden, getURL: () => url,
   }
+  const doc = Object.assign(new EventTarget(), { activeElement: null as typeof view | null })
+  const win = Object.assign(new EventTarget(), { localStorage: { getItem: () => null } })
+  let changed!: () => void
+  class Observer {
+    constructor(callback: () => void) { changed = callback }
+    observe() {}
+    disconnect() {}
+  }
+  for (const [name, value] of Object.entries({ document: doc, window: win, MutationObserver: Observer })) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { value, configurable: true })
+    t.after(() => {
+      if (old) Object.defineProperty(globalThis, name, old)
+      else Reflect.deleteProperty(globalThis, name)
+    })
+  }
+  const dispose = installShortcuts({
+    runtime: 'desktop', platform: 'windows',
+    config: { subscribe: () => () => {}, getSnapshot: () => ({ status: 'ready', revision: 1 }) },
+    async edit() { assert.fail('must not rewrite bindings') },
+    async recording(active) { calls.push(active) },
+  })
+  doc.activeElement = view
+  doc.dispatchEvent(new Event('focus'))
+  assert.deepEqual(calls, [])
+  url = origin + '/'
+  doc.dispatchEvent(new Event('dom-ready'))
+  doc.dispatchEvent(new Event('focus'))
+  assert.deepEqual(calls, [true])
+  hidden = true
+  changed()
+  hidden = false
+  changed()
+  doc.activeElement = null
+  doc.dispatchEvent(new Event('blur'))
+  assert.deepEqual(calls, [true, false, true, false])
+  doc.activeElement = view
+  doc.dispatchEvent(new Event('focus'))
+  win.dispatchEvent(new Event('blur'))
+  win.dispatchEvent(new Event('focus'))
+  dispose()
+  doc.dispatchEvent(new Event('focus'))
+  assert.deepEqual(calls, [true, false, true, false, true, false, true, false])
 })
 
 test('legacy recovery restores only null overrides and retains failed leases', async () => {

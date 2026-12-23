@@ -17,12 +17,12 @@ npm run verify
 
 1. 在目标会话调用 `dsh_vscode_workspace`，`action: "start"`。首次使用需先明确接受 [Microsoft VS Code Server 许可](https://aka.ms/vscode-server-license)，之后才可传 `acceptLicense: true`。启动时可能下载 VS Code Server 和预设扩展。
 2. 点击输入框旁的 **VS Code**。按钮和草稿只使用当前会话目录；若工具显式传入不同的 `root`，请切到相应工作目录的会话。传入 Unity 父目录时会识别其 `Client` 子项目。
-3. 在项目文件中选中代码，按 **Ctrl+L**，或从编辑器右键菜单选择 **DSH: 将选中代码添加到草稿**。也可以点击状态栏文件名，或从桌面端 VS Code 资源管理器拖放文件和文件夹到输入区。提交前请检查草稿。
+3. 在项目文件中选中代码，按 **Ctrl+L**，或在命令面板中运行 **DSH: 将选中代码添加到草稿**。也可以点击状态栏文件名，或从桌面端 VS Code 资源管理器拖放文件和文件夹到输入区。提交前请检查草稿。
 4. 保存工作后使用 `stop`。它会终止服务进程树并移除连接令牌，不会删除预设或已安装扩展。
 
-Windows 桌面端聚焦 VS Code 时，插件临时解除 DSH 对 Ctrl+B 和 Ctrl+P 的绑定，失焦后恢复原配置。其他快捷键不变。
+Windows 桌面端聚焦内嵌 VS Code 时，插件临时暂停 DSH 原生快捷键拦截，由 VS Code 按当前上下文解析按键。焦点回到 DSH 或面板隐藏后恢复拦截。切换焦点不会修改快捷键配置，系统保留键和 VS Code Web 自身限制仍然适用。
 
-Bridge 按项目将用户级颜色主题、文件图标主题、侧边栏位置、字体、字号、自动换行、缩略图、行号和缩进设置保存到 `%LOCALAPPDATA%/DshVscodeWorkspace/<项目标识>/editor-preferences.json`。启动时仅补回缺失的值，在用户设置中重置即可删除对应记录。不会写入项目配置，也不会同步整个浏览器存储。
+VS Code Web 的 User 设置存放在浏览器侧，Remote 设置则位于服务端 `data/Machine/settings.json`。Bridge 通过 `vscode-userdata:` 接口将完整 User `settings.json` 与 `keybindings.json` 备份到 `%LOCALAPPDATA%/DshVscodeWorkspace/<项目标识>/user/`；服务重启或浏览器 Origin 变化后，只在 User 文件缺失或为空时恢复，不覆盖非空的现有用户配置。服务端口按项目分配并持久复用，让浏览器 Origin 尽量保持稳定；端口被其他进程占用时会选择并保存下一个可用端口。旧版 `editor-preferences.json` 仍作为兼容回退。
 
 ## 工具操作
 
@@ -42,7 +42,7 @@ Bridge 按项目将用户级颜色主题、文件图标主题、侧边栏位置�
 
 新增编辑器操作时，先调整 `src/shared/protocol.ts`，再完善 Host 参数校验、Bridge 执行器和测试。仅修改 UI 时运行 `npm run build` 重新生成客户端。`npm run format` 统一源码格式。
 
-Host 和 Client 使用 DSH 认证的 `/api` RPC 通道，Host 限制为 owner 并从会话解析目录。VS Code Server 只监听 `127.0.0.1`；带令牌的 URL 只经打开操作交给客户端，不在工具输出中返回。Browser 可能将该地址保留在本机界面状态中。
+Host 和 Client 使用 DSH 认证的 `/api` RPC 通道，Host 限制为 owner 并从会话解析目录。VS Code Server 只监听 `127.0.0.1`；项目端口保存在本机项目数据中，带令牌的 URL 只经打开操作交给客户端，不在工具输出中返回。User 设置与快捷键由 Bridge 从 VS Code User Data 虚拟文件复制到项目独立的本机备份；其他浏览器 IndexedDB 状态仍由 VS Code Web 自身管理。
 
 工作区数据存放在 `%LOCALAPPDATA%/DshVscodeWorkspace`。每个项目独立管理状态、令牌、日志和队列；预设只切换服务数据和扩展目录。Host 在安装时将固定队列路径写入扩展清单。选区最多 32,768 个 UTF-16 代码单元，有效期 15 秒，认领租约 5 秒，仅原会话可续租。多个会话打开同一目录时，共享该项目服务和队列；请在目标会话中操作。
 

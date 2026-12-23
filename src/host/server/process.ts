@@ -1,8 +1,9 @@
 import { execFile, spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { open, rm } from 'node:fs/promises'
+import net from 'node:net'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
@@ -68,6 +69,28 @@ export async function discoverPort(paths: WorkspacePaths) {
   return undefined
 }
 
+function canBind(port: number) {
+  return new Promise<boolean>((resolve) => {
+    const server = net.createServer()
+    server.once('error', () => resolve(false))
+    server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)))
+  })
+}
+
+async function stablePort(paths: WorkspacePaths) {
+  const configured = Number(await readOptional(paths.port))
+  const start = validPort(configured)
+    ? configured
+    : 40_000 + (createHash('sha256').update(paths.root.toLowerCase()).digest().readUInt32BE(0) % 20_000)
+  for (let offset = 0; offset < 20_000; offset++) {
+    const port = 40_000 + ((start - 40_000 + offset) % 20_000)
+    if (!(await canBind(port))) continue
+    await writeAtomic(paths.port, `${port}\n`)
+    return port
+  }
+  throw new Error('No stable VS Code Web port is available in the configured range.')
+}
+
 export async function runningState(paths: WorkspacePaths): Promise<ServerState | undefined> {
   const raw = await readOptional(paths.state)
   if (raw === undefined) return undefined
@@ -91,7 +114,7 @@ export async function stopServer(paths: WorkspacePaths) {
     await rm(file, { force: true })
 }
 
-async function spawnServer(paths: WorkspacePaths, profile: Profile) {
+async function spawnServer(paths: WorkspacePaths, profile: Profile, port: number) {
   const bin = findCli()
   await writeAtomic(paths.token, randomBytes(32).toString('hex'))
   const out = await open(paths.stdout, 'w')
@@ -105,7 +128,7 @@ async function spawnServer(paths: WorkspacePaths, profile: Profile) {
           '--host',
           '127.0.0.1',
           '--port',
-          '0',
+          String(port),
           '--connection-token-file',
           paths.token,
           '--server-data-dir',
@@ -131,7 +154,8 @@ async function spawnServer(paths: WorkspacePaths, profile: Profile) {
 }
 
 export async function launch(paths: WorkspacePaths, profile: Profile): Promise<ServerState> {
-  const child = await spawnServer(paths, profile)
+  const port = await stablePort(paths)
+  const child = await spawnServer(paths, profile, port)
   if (!child.pid) throw new Error('VS Code Web did not start.')
   const state: ServerState = { pid: child.pid, set: profile.key }
   try {

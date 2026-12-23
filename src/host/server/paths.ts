@@ -29,6 +29,7 @@ export function instance(
     dir,
     license: path.join(home, 'accepted-vscode-server-license'),
     queue: path.join(dir, 'requests'),
+    port: path.join(dir, 'web-port'),
     token: path.join(dir, 'token'),
     state: path.join(dir, 'state.json'),
     binding: path.join(dir, 'profile.json'),

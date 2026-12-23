@@ -42,82 +42,65 @@ export async function recoverLease(shortcuts: Shortcuts, storage: LeaseStorage, 
   }
 }
 
-export function editorShortcutLease(shortcuts: EditorShortcuts, storage: LeaseStorage) {
-  const owner = crypto.randomUUID()
-  let pending = Promise.resolve()
-  // Serialize focus transitions: blur can arrive before Desktop acknowledges the edit.
-  return (focused: boolean) => {
-    pending = pending
-      .then(async () => {
-        if (!focused) return recoverLease(shortcuts, storage)
-        if (storage.getItem(leaseKey)) return
-        const entries: Record<string, { hadOverride: boolean; binding: unknown }> = {}
-        const serialize = () => JSON.stringify({ version: 1, owner, entries })
-        let raw: string | null = null
-        for (const code of ['KeyB', 'KeyP']) {
-          // Each edit publishes a new revision and effective catalog.
-          const snapshot = shortcuts.config.getSnapshot()
-          if (snapshot.status !== 'ready' || storage.getItem(leaseKey) !== raw) return
-          const row = shortcuts.catalog
-            .getSnapshot()
-            .find(
-              ({ binding }) =>
-                binding?.code === code &&
-                !binding.secondCode &&
-                binding.modifiers.length === 1 &&
-                binding.modifiers[0] === 'control',
-            )
-          if (!row) continue
-          const binding = snapshot.document?.profiles?.['desktop:windows']?.[row.id]
-          if (binding === null) continue
-          entries[row.id] = { hadOverride: binding !== undefined, binding }
-          raw = serialize()
-          storage.setItem(leaseKey, raw)
-          const result = await shortcuts.edit(
-            { type: 'set', id: row.id, binding: null },
-            snapshot.revision,
-          )
-          if (result.status !== 'saved' && storage.getItem(leaseKey) === raw) {
-            delete entries[row.id]
-            raw = Object.keys(entries).length ? serialize() : null
-            if (raw) storage.setItem(leaseKey, raw)
-            else storage.removeItem(leaseKey)
-          }
-        }
-      })
-      .catch(() => console.warn('[dsh-vscode-workspace] Shortcut update failed'))
-    return pending
+function editorFocused() {
+  const view = document.activeElement as (HTMLElement & { getURL(): string }) | null
+  if (!view?.matches('webview[data-vscode-origin]') || view.closest('[hidden]')) return false
+  try {
+    return view.getURL().startsWith(view.dataset.vscodeOrigin + '/')
+  } catch {
+    // Electron rejects getURL before dom-ready and during guest teardown.
+    return false
   }
 }
 
 export function installShortcuts(shortcuts: EditorShortcuts) {
   if (shortcuts.runtime !== 'desktop' || shortcuts.platform !== 'windows') return () => {}
-  const update = editorShortcutLease(shortcuts, window.localStorage)
   const events = new AbortController()
-  let focused = false
-  const sync = () => {
-    const view = document.activeElement as (HTMLElement & { getURL(): string }) | null
-    const active =
-      !!view?.matches('webview[data-vscode-origin]') &&
-      !view.closest('[hidden]') &&
-      view.getURL().startsWith(view.dataset.vscodeOrigin + '/')
-    if (active === focused) return
-    focused = active
-    void update(active)
+  const { signal } = events
+  let suspended = false
+  const setSuspended = (active: boolean) => {
+    if (active === suspended) return
+    suspended = active
+    // Use Desktop's temporary accelerator suppression, never rewrite user bindings on focus.
+    void shortcuts.recording(active).catch((error) => {
+      if (suspended === active) suspended = !active
+      console.warn('[dsh-vscode-workspace] Shortcut focus update failed', error)
+    })
   }
-  const start = () => {
+  const observer = new MutationObserver(() => sync())
+  const sync = () => {
+    observer.disconnect()
+    const view = document.activeElement
+    if (view?.matches('webview[data-vscode-origin]')) {
+      // Watch only the guest's ancestry, not every streamed message in the chat.
+      for (let node = view.parentElement; node; node = node.parentElement)
+        observer.observe(node, { attributeFilter: ['hidden'], childList: true })
+    }
+    setSuspended(!signal.aborted && editorFocused())
+  }
+  const release = () => {
+    observer.disconnect()
+    setSuspended(false)
+  }
+  for (const event of ['focus', 'blur', 'dom-ready', 'did-navigate', 'did-navigate-in-page'])
+    document.addEventListener(event, sync, { capture: true, signal })
+  window.addEventListener('blur', release, { signal })
+  window.addEventListener('focus', sync, { signal })
+  window.addEventListener('pagehide', release, { signal })
+  sync()
+
+  const recover = () => {
     if (shortcuts.config.getSnapshot().status !== 'ready') return
     unsubscribe()
-    void update(false)
-    sync()
-    for (const event of ['focus', 'blur'])
-      document.addEventListener(event, sync, { capture: true, signal: events.signal })
+    void recoverLease(shortcuts, window.localStorage, signal).catch((error) =>
+      console.warn('[dsh-vscode-workspace] Legacy shortcut recovery failed', error),
+    )
   }
-  const unsubscribe = shortcuts.config.subscribe(start)
-  start()
+  const unsubscribe = shortcuts.config.subscribe(recover)
+  recover()
   return () => {
     events.abort()
     unsubscribe()
-    void update(false)
+    release()
   }
 }

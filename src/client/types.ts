@@ -45,10 +45,7 @@ export interface Shortcuts {
   ): Promise<{ status: string }>
 }
 export interface EditorShortcuts extends Shortcuts {
-  catalog: Snapshot<readonly {
-    id: string
-    binding: { code: string; secondCode?: string; modifiers: readonly string[] } | null
-  }[]>
+  recording(active: boolean): Promise<void>
 }
 interface Effects {
   effect(register: () => Dispose, description: string): void

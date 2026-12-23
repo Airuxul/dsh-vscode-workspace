@@ -6,7 +6,7 @@ In VS Code Web, select code and press **Ctrl+L**. The bridge captures the projec
 
 Files and folders can also be dragged from the VS Code Explorer to the DSH conversation. DSH’s native external-file drop only understands OS `Files`, while VS Code emits internal transfer types and local `vscode-remote://` URIs. The client captures those resources inside the webview, accepts the drop on the DSH side, and asks the Host to validate that each path exists inside the current workspace before inserting native file/folder reference chips.
 
-The client no longer changes global DSH shortcuts on focus. If Desktop intercepts Ctrl+L, use the editor context menu. On upgrade, the client attempts to restore only bindings still parked by the previous release.
+On Windows Desktop, the client temporarily suspends DSH shortcut interception while VS Code has focus. Returning to DSH or hiding the editor restores interception without changing saved bindings. You can also run `DSH: 将选中代码添加到草稿` from the Command Palette.
 
 The plugin uses DSH’s authenticated local API and native Composer API. Selection payloads are limited to 32,768 UTF-16 code units and expire after 15 seconds. The VS Code server binds to loopback and uses a per-project connection token. The authenticated address stays inside the DSH Client and Browser, not in the model-visible tool result. DSH’s Browser retains its tab URL as local UI state; stopping the server removes the token, and a later start generates a new one. The first server start requires acceptance of Microsoft’s VS Code Server license.
 
