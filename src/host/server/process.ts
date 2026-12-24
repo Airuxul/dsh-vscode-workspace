@@ -1,88 +1,35 @@
 import { execFile, spawn } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
+import { promisify } from 'node:util'
+import { latestBuild } from './install.ts'
+import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { open, rm } from 'node:fs/promises'
 import net from 'node:net'
-import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { promisify } from 'node:util'
-import { homedir } from 'node:os'
 import { readOptional, writeAtomic, type WorkspacePaths } from './paths.ts'
 import type { Profile } from './profiles.ts'
+import { serverPlatform } from './platform.ts'
+import { whenIdle } from '../lock.ts'
 
-const run = promisify(execFile)
 export interface ServerState {
   pid: number
+  generation?: string
   set?: string
   port?: number
-}
-
-export function findCli(platform = process.platform, env = process.env) {
-  const dirs = (env.PATH || '').split(path.delimiter).filter(Boolean)
-  if (platform === 'win32') {
-    for (const dir of dirs) {
-      const bin = path.join(dir, 'code-tunnel.exe')
-      if (
-        existsSync(bin) &&
-        existsSync(path.join(dir, 'code.cmd')) &&
-        existsSync(path.resolve(dir, '../Code.exe'))
-      )
-        return bin
-    }
-    throw new Error('Add the Microsoft VS Code bin directory to PATH.')
-  }
-  if (platform === 'darwin') {
-    const candidates = [
-      env.VSCODE_CLI,
-      ...dirs.map((dir) => path.join(dir, 'code')),
-      path.join(homedir(), '.vscode', 'cli', 'code'),
-      path.join(homedir(), 'Applications/Visual Studio Code.app/Contents/Resources/app/bin/code'),
-      '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',
-    ].filter((candidate): candidate is string => !!candidate)
-    const cli = candidates.find((candidate) => path.isAbsolute(candidate) && existsSync(candidate))
-    if (cli) return cli
-    throw new Error(
-      'Install Microsoft Visual Studio Code and add its code CLI to PATH, or set VSCODE_CLI.',
-    )
-  }
-  throw new Error(`This version does not support ${platform}.`)
+  attached?: boolean
+  autoStop?: boolean
 }
 
 async function owned(paths: WorkspacePaths, pid: number) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid VS Code server PID.')
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('Invalid VS Code server PID.')
   try {
     process.kill(pid, 0)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
     throw error
   }
-  if (process.platform === 'win32') {
-    // Paths and PID are data, never PowerShell source. Match the entire token-file argument.
-    const script = [
-      "$ErrorActionPreference='Stop'",
-      "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$env:DSH_WORKSPACE_PID)",
-      '$token=[regex]::Escape($env:DSH_WORKSPACE_TOKEN_FILE)',
-      `if ($p.Name -eq 'code-tunnel.exe' -and $p.CommandLine -match '\\sserve-web\\s' -and`,
-      `    $p.CommandLine -match ('\\s--connection-token-file\\s+"?' + $token + '"?(\\s|$)')) { 'owned' }`,
-    ].join('\n')
-    const { stdout } = await run(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', script],
-      {
-        windowsHide: true,
-        timeout: 10_000,
-        env: { ...process.env, DSH_WORKSPACE_PID: String(pid), DSH_WORKSPACE_TOKEN_FILE: paths.token },
-      },
-    )
-    return stdout.trim() === 'owned'
-  }
-  if (process.platform === 'darwin') {
-    const { stdout } = await run('ps', ['-p', String(pid), '-o', 'command='], { timeout: 10_000 })
-    const args = stdout.trim()
-    return /(?:^|\s)serve-web(?:\s|$)/.test(args) && args.includes(paths.token)
-  }
-  return false
+  return paths.strategy.ownsProcess(paths, pid)
 }
 
 function validPort(port: number) {
@@ -91,8 +38,18 @@ function validPort(port: number) {
 
 export async function discoverPort(paths: WorkspacePaths) {
   for (const file of [paths.stdout, paths.stderr]) {
-    const logs = await readOptional(file)
-    const port = Number(logs?.match(/Web UI available at http:\/\/127\.0\.0\.1:(\d+)/)?.[1])
+    // Startup announces the port at the beginning. A stale state must never
+    // cause an entire growing server log to be read on every status request.
+    const handle = await open(file, 'r').catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (!handle) continue
+    const block = Buffer.alloc(65536)
+    const { bytesRead } = await handle.read(block, 0, block.length, 0).finally(() => handle.close())
+    const logs = block.toString('utf8', 0, bytesRead)
+    const port = Number(
+      logs?.match(/(?:Web UI available at http:\/\/|Server bound to )127\.0\.0\.1:(\d+)/)?.[1],
+    )
     if (validPort(port)) return port
   }
   return undefined
@@ -108,9 +65,7 @@ function canBind(port: number) {
 
 async function stablePort(paths: WorkspacePaths) {
   const configured = Number(await readOptional(paths.port))
-  const start = validPort(configured)
-    ? configured
-    : 40_000 + (createHash('sha256').update(paths.root.toLowerCase()).digest().readUInt32BE(0) % 20_000)
+  const start = validPort(configured) ? configured : 40_000 + (paths.portSeed % 20_000)
   for (let offset = 0; offset < 20_000; offset++) {
     const port = 40_000 + ((start - 40_000 + offset) % 20_000)
     if (!(await canBind(port))) continue
@@ -128,31 +83,52 @@ export async function runningState(paths: WorkspacePaths): Promise<ServerState |
   if (state.port !== undefined && !validPort(state.port)) throw new Error('Invalid VS Code server port.')
   // A previous start may have timed out before the server announced its port.
   if (!state.port) state.port = await discoverPort(paths)
+  // Older state files have no generation. PID remains stable for their lifetime.
+  state.generation ??= String(state.pid)
   return state
 }
 
 export async function stopServer(paths: WorkspacePaths) {
+  cancelRelease(paths)
   const state = await runningState(paths)
-  if (state && (await owned(paths, state.pid))) {
-    if (process.platform === 'win32') {
-      await run('taskkill.exe', ['/PID', String(state.pid), '/T', '/F'], {
-        windowsHide: true,
-        timeout: 15_000,
-      })
-    } else if (process.platform === 'darwin') {
-      try {
-        process.kill(-state.pid, 'SIGTERM')
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
-      }
-    }
-  }
+  if (state && (await owned(paths, state.pid))) await paths.strategy.stopProcess(state.pid)
+  await paths.strategy.retireOrphans?.(paths)
   for (const file of [paths.token, paths.state, paths.stdout, paths.stderr])
     await rm(file, { force: true })
 }
 
+export function serverCommand(strategy = serverPlatform()) {
+  return strategy.command({
+    cached: () => latestBuild(strategy),
+    cli: () => ({ bin: strategy.findCli(process.env, homedir()), args: ['serve-web'] }),
+    help: async (node, script) =>
+      (await promisify(execFile)(node, [script, '--help'], { timeout: 5000 })).stdout,
+  })
+}
+
+// Dev Kit's `dotnet package list` evaluates SDK globs independently of VS Code's
+// watcher excludes. Unity explicitly lists its sources, references and packages.
+// Anchor the exclusions at this project, not at every child process's cwd.
+export function serverEnvironment(root: string, profile: Profile, env = process.env) {
+  if (profile.detected !== 'unity' || !profile.extensions.includes('ms-dotnettools.csdevkit'))
+    return env
+  // Don't turn a literal directory name into multiple patterns or a wildcard.
+  if (/[;*?%\r\n]/.test(root)) return env
+  const keys = Object.keys(env)
+  const key = keys.find((k) => k.toLowerCase() === 'defaultitemexcludes') ?? 'DefaultItemExcludes'
+  const dirs = ['Library', 'Temp', 'Assets', 'Packages', 'Logs', 'UserSettings', 'HybridCLRData']
+  const globs = dirs.map((dir) => `${root}/${dir}/**`)
+  // Unity computes Temp/obj/$(Configuration) before the SDK supplies its
+  // Debug default. NuGet --no-restore otherwise misses the restored assets.
+  return {
+    ...env,
+    ...(!keys.some((k) => k.toLowerCase() === 'configuration') && { Configuration: 'Debug' }),
+    [key]: [env[key], ...globs].filter(Boolean).join(';'),
+  }
+}
+
 async function spawnServer(paths: WorkspacePaths, profile: Profile, port: number) {
-  const bin = findCli()
+  const { bin, args } = await serverCommand(paths.strategy)
   await writeAtomic(paths.token, randomBytes(32).toString('hex'))
   const out = await open(paths.stdout, 'w')
   try {
@@ -161,7 +137,7 @@ async function spawnServer(paths: WorkspacePaths, profile: Profile, port: number
       const child = spawn(
         bin,
         [
-          'serve-web',
+          ...args,
           '--host',
           '127.0.0.1',
           '--port',
@@ -174,8 +150,9 @@ async function spawnServer(paths: WorkspacePaths, profile: Profile, port: number
         ],
         {
           detached: true,
-          windowsHide: process.platform === 'win32',
+          windowsHide: paths.strategy.windowsHide,
           cwd: paths.dir,
+          env: serverEnvironment(paths.root, profile),
           stdio: ['ignore', out.fd, err.fd],
         },
       )
@@ -190,15 +167,26 @@ async function spawnServer(paths: WorkspacePaths, profile: Profile, port: number
   }
 }
 
-export async function launch(paths: WorkspacePaths, profile: Profile): Promise<ServerState> {
+export async function launch(
+  paths: WorkspacePaths,
+  profile: Profile,
+  autoStop = false,
+): Promise<ServerState> {
+  await paths.strategy.retireOrphans?.(paths)
   const port = await stablePort(paths)
   const child = await spawnServer(paths, profile, port)
   if (!child.pid) throw new Error('VS Code Web did not start.')
-  const state: ServerState = { pid: child.pid, set: profile.key }
+  const state: ServerState = {
+    pid: child.pid,
+    generation: randomBytes(16).toString('hex'),
+    set: profile.key,
+    attached: false,
+    autoStop,
+  }
   try {
     await writeAtomic(paths.state, JSON.stringify(state))
   } catch (error) {
-    child.kill()
+    await paths.strategy.stopProcess(child.pid)
     throw error
   }
   const deadline = Date.now() + 12_000
@@ -212,5 +200,48 @@ export async function launch(paths: WorkspacePaths, profile: Profile): Promise<S
       return state
     }
   }
+  if (autoStop) {
+    await stopServer(paths)
+    throw new Error('VS Code Web startup timed out. Reopen to retry.')
+  }
   throw new Error('VS Code Web is still starting. Run status or retry start.')
+}
+
+// One pending release per project, independent of the number of chat tabs.
+const pendingStops = new Map<string, NodeJS.Timeout>()
+export function cancelRelease(paths: WorkspacePaths) {
+  const timer = pendingStops.get(paths.dir)
+  if (timer) clearTimeout(timer)
+  pendingStops.delete(paths.dir)
+}
+export function releaseLater(paths: WorkspacePaths, generation: string, unattached = false) {
+  cancelRelease(paths)
+  pendingStops.set(
+    paths.dir,
+    setTimeout(
+      () => {
+        pendingStops.delete(paths.dir)
+        void stopGeneration(paths, generation, unattached).catch((error) =>
+          console.warn('VS Code Web: idle shutdown failed', error),
+        )
+      },
+      unattached ? 120000 : 30000,
+    ).unref(),
+  )
+}
+
+// Timers and late releases must never stop a replacement using the same port.
+export async function stopGeneration(paths: WorkspacePaths, generation: string, unattached = false) {
+  await whenIdle(paths.dir, async () => {
+    const state = await runningState(paths)
+    if (
+      !state ||
+      !generation ||
+      state.generation !== generation ||
+      !state.autoStop ||
+      (unattached && state.attached !== false)
+    )
+      return
+    await stopServer(paths)
+  })
 }

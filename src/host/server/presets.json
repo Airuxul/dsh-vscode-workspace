@@ -10,6 +10,13 @@
     "unity": {
       "groups": ["csharp", "unity"],
       "settings": {
+        "files.watcherExclude": {
+          "**/Library/**": true,
+          "**/Temp/**": true,
+          "**/obj/**": true,
+          "**/Logs/**": true,
+          "**/HybridCLRData/**": true
+        },
         "files.exclude": {
           "**/*.meta": true,
           "**/Library": true,

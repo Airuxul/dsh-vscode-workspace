@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { readOptional, writeAtomic, type WorkspacePaths } from './paths.ts'
+import type { ServerPlatformStrategy } from './platform.ts'
 import { missingExtensions, type Profile } from './profiles.ts'
 
 function workspaceTitle(root: string, preset: string) {
@@ -53,13 +54,13 @@ export async function installBridge(
   return changed
 }
 
-async function latestBuild() {
+export async function latestBuild(strategy: ServerPlatformStrategy) {
   const cache = path.join(homedir(), '.vscode', 'cli', 'serve-web')
   const builds = []
   for (const name of await readdir(cache)) {
     if (!/^[a-f0-9]{40}$/.test(name)) continue
     const dir = path.join(cache, name)
-    const node = path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node')
+    const node = strategy.nodeExecutable(dir)
     const script = path.join(dir, 'out', 'server-main.js')
     if (existsSync(node) && existsSync(script))
       builds.push({ node, script, time: (await stat(dir)).mtimeMs })
@@ -68,9 +69,9 @@ async function latestBuild() {
   return builds.sort((a, b) => b.time - a.time)[0]
 }
 
-export async function installExtensions({ server, missing }: Profile) {
+export async function installExtensions({ server, missing }: Profile, strategy: ServerPlatformStrategy) {
   if (!missing.length) return []
-  const { node, script } = await latestBuild()
+  const { node, script } = await latestBuild(strategy)
   await promisify(execFile)(
     node,
     [
@@ -81,7 +82,7 @@ export async function installExtensions({ server, missing }: Profile) {
       path.join(server, 'extensions'),
       ...missing.flatMap((id) => ['--install-extension', id]),
     ],
-    { windowsHide: true, timeout: 240_000, maxBuffer: 8 * 1024 * 1024 },
+    { windowsHide: strategy.windowsHide, timeout: 240_000, maxBuffer: 8 * 1024 * 1024 },
   )
   const absent = await missingExtensions(server, missing)
   if (absent.length) throw new Error('Extensions missing after install: ' + absent.join(', '))
