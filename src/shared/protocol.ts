@@ -1,6 +1,14 @@
 export const selectionLifetimeMs = 15_000
 export const maxSelection = 32_768
 export const rpcChannel = '/dsh-vscode-workspace'
+export interface FolderMemory {
+  scope: string
+  generation: string
+  folder: string
+  parent?: string
+  trusted: boolean
+  parentTrusted: boolean
+}
 export interface SelectionReference {
   title: string
   text: string

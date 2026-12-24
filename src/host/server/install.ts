@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 import { readOptional, writeAtomic, type WorkspacePaths } from './paths.ts'
 import type { ServerPlatformStrategy } from './platform.ts'
 import { missingExtensions, type Profile } from './profiles.ts'
+import { parentRepository } from './folders.ts'
 
 function workspaceTitle(root: string, preset: string) {
   const parent = path.basename(path.dirname(root))
@@ -31,6 +32,7 @@ export async function installBridge(
   pkg.contributes.configurationDefaults = {
     ...pkg.contributes.configurationDefaults,
     'window.title': workspaceTitle(paths.root, profile.name),
+    ...(parentRepository(paths.root) ? { 'git.openRepositoryInParentFolders': 'always' } : {}),
     ...profile.settings,
   }
   const files = {
