@@ -15,7 +15,7 @@ async function project(t: TestContext) {
   const client = path.join(dir, 'My Repo', 'Client')
   await mkdir(path.join(client, 'ProjectSettings'), { recursive: true })
   await writeFile(path.join(client, 'ProjectSettings', 'ProjectVersion.txt'), '')
-  const paths = instance(resolveRoot(client), dir, 'darwin')
+  const paths = instance(resolveRoot(client), dir)
   await mkdir(paths.dir, { recursive: true })
   await writeFile(paths.token, 'first')
   return paths
@@ -109,22 +109,23 @@ test('closing a guest before revocation is acknowledged prevents stale trust res
 
 test('only exact local VS Code folder and parent decisions round trip on a new port', async (t) => {
   const paths = await project(t)
-  const parent = path.dirname(paths.root)
-  await mkdir(path.join(parent, '.git'))
+  await mkdir(path.join(path.dirname(paths.root), '.git'))
   const store = await folderMemory(paths, 'session:a')
   const state = await store.read()
+  const { folder, parent } = state
+  assert.ok(parent)
   const host = '127.0.0.1:42001'
-  const parse = (raw: string) => folderChoices(raw, host, paths.root, parent)
+  const parse = (raw: string) => folderChoices(raw, host, folder, parent)
   const entry = (path: string, authority = host, scheme = 'vscode-remote', trusted = true) => ({
     uri: { scheme, path, authority },
     trusted,
   })
   const ignored = [
     entry(parent + '2'),
-    entry(path.dirname(parent)),
-    entry(paths.root, 'localhost:42001'),
+    entry(path.posix.dirname(parent)),
+    entry(folder, 'localhost:42001'),
     entry(parent, host, 'file'),
-    entry(paths.root, host, 'vscode-remote', false),
+    entry(folder, host, 'vscode-remote', false),
   ]
   assert.deepEqual(parse(JSON.stringify({ uriTrustInfo: ignored })), {
     trusted: false,
@@ -136,7 +137,7 @@ test('only exact local VS Code folder and parent decisions round trip on a new p
   const newHost = '127.0.0.1:42002'
   const raw = trustRecord(newHost, await store.read())
   assert.deepEqual(JSON.parse(raw), { uriTrustInfo: [entry(parent, newHost)] })
-  assert.deepEqual(folderChoices(raw, newHost, paths.root, parent), grant)
+  assert.deepEqual(folderChoices(raw, newHost, folder, parent), grant)
   assert.deepEqual(parse(raw), { trusted: false, parentTrusted: false })
   assert.deepEqual(parse('{"uriTrustInfo":[]}'), { trusted: false, parentTrusted: false })
   await mkdir(path.join(paths.root, '.git'))

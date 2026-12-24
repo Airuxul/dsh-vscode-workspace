@@ -116,6 +116,22 @@ test('A and B keep their own sidebar slots but share one live editor until the l
   assert.equal(disposed, 3)
 })
 
+test('sidebar startup allows time for extension installation without extending status requests', async (t) => {
+  const deadlines: number[] = []
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    deadlines.push(ms)
+    return new AbortController().signal
+  })
+  const api = workspaceApi(
+    { call: async () => ({ ok: true, value: {} }) },
+    'A',
+    new AbortController().signal,
+  )
+  await api.open()
+  await api.state()
+  assert.deepEqual(deadlines, [360_000, 15_000])
+})
+
 test('sidebar reuses a server tab without keying on its token or sharing other ports', () => {
   const key = workspaceTabKey('http://127.0.0.1:51000/?folder=/C:/game&tkn=first')
   assert.equal(key, workspaceTabKey('http://127.0.0.1:51000/?tkn=second&folder=/C:/game'))
