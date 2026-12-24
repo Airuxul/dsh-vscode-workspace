@@ -18,9 +18,14 @@ export function resolveRoot(input: string): string {
 
 export function instance(
   root: string,
-  local = process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local'),
+  local =
+    process.env.LOCALAPPDATA ||
+    (process.platform === 'win32'
+      ? path.join(homedir(), 'AppData', 'Local')
+      : path.join(homedir(), 'Library', 'Application Support')),
 ) {
-  const id = createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0, 24)
+  const identity = process.platform === 'win32' ? root.toLowerCase() : root
+  const id = createHash('sha256').update(identity).digest('hex').slice(0, 24)
   const home = path.join(local, 'DshVscodeWorkspace')
   const dir = path.join(home, id)
   return {

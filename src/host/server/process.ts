@@ -7,6 +7,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
+import { homedir } from 'node:os'
 import { readOptional, writeAtomic, type WorkspacePaths } from './paths.ts'
 import type { Profile } from './profiles.ts'
 
@@ -17,19 +18,35 @@ export interface ServerState {
   port?: number
 }
 
-function findCli() {
-  if (process.platform !== 'win32') throw new Error('This version supports Windows only.')
-  for (const dir of (process.env.PATH || '').split(';')) {
-    const bin = path.join(dir, 'code-tunnel.exe')
-    if (
-      path.isAbsolute(bin) &&
-      existsSync(bin) &&
-      existsSync(path.join(dir, 'code.cmd')) &&
-      existsSync(path.resolve(dir, '../Code.exe'))
-    )
-      return bin
+export function findCli(platform = process.platform, env = process.env) {
+  const dirs = (env.PATH || '').split(path.delimiter).filter(Boolean)
+  if (platform === 'win32') {
+    for (const dir of dirs) {
+      const bin = path.join(dir, 'code-tunnel.exe')
+      if (
+        existsSync(bin) &&
+        existsSync(path.join(dir, 'code.cmd')) &&
+        existsSync(path.resolve(dir, '../Code.exe'))
+      )
+        return bin
+    }
+    throw new Error('Add the Microsoft VS Code bin directory to PATH.')
   }
-  throw new Error('Add the Microsoft VS Code bin directory to PATH.')
+  if (platform === 'darwin') {
+    const candidates = [
+      env.VSCODE_CLI,
+      ...dirs.map((dir) => path.join(dir, 'code')),
+      path.join(homedir(), '.vscode', 'cli', 'code'),
+      path.join(homedir(), 'Applications/Visual Studio Code.app/Contents/Resources/app/bin/code'),
+      '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',
+    ].filter((candidate): candidate is string => !!candidate)
+    const cli = candidates.find((candidate) => path.isAbsolute(candidate) && existsSync(candidate))
+    if (cli) return cli
+    throw new Error(
+      'Install Microsoft Visual Studio Code and add its code CLI to PATH, or set VSCODE_CLI.',
+    )
+  }
+  throw new Error(`This version does not support ${platform}.`)
 }
 
 async function owned(paths: WorkspacePaths, pid: number) {
@@ -40,20 +57,32 @@ async function owned(paths: WorkspacePaths, pid: number) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
     throw error
   }
-  // Paths and PID are data, never PowerShell source. Match the entire token-file argument.
-  const script = [
-    "$ErrorActionPreference='Stop'",
-    "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$env:DSH_WORKSPACE_PID)",
-    '$token=[regex]::Escape($env:DSH_WORKSPACE_TOKEN_FILE)',
-    `if ($p.Name -eq 'code-tunnel.exe' -and $p.CommandLine -match '\\sserve-web\\s' -and`,
-    `    $p.CommandLine -match ('\\s--connection-token-file\\s+"?' + $token + '"?(\\s|$)')) { 'owned' }`,
-  ].join('\n')
-  const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    windowsHide: true,
-    timeout: 10_000,
-    env: { ...process.env, DSH_WORKSPACE_PID: String(pid), DSH_WORKSPACE_TOKEN_FILE: paths.token },
-  })
-  return stdout.trim() === 'owned'
+  if (process.platform === 'win32') {
+    // Paths and PID are data, never PowerShell source. Match the entire token-file argument.
+    const script = [
+      "$ErrorActionPreference='Stop'",
+      "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$env:DSH_WORKSPACE_PID)",
+      '$token=[regex]::Escape($env:DSH_WORKSPACE_TOKEN_FILE)',
+      `if ($p.Name -eq 'code-tunnel.exe' -and $p.CommandLine -match '\\sserve-web\\s' -and`,
+      `    $p.CommandLine -match ('\\s--connection-token-file\\s+"?' + $token + '"?(\\s|$)')) { 'owned' }`,
+    ].join('\n')
+    const { stdout } = await run(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      {
+        windowsHide: true,
+        timeout: 10_000,
+        env: { ...process.env, DSH_WORKSPACE_PID: String(pid), DSH_WORKSPACE_TOKEN_FILE: paths.token },
+      },
+    )
+    return stdout.trim() === 'owned'
+  }
+  if (process.platform === 'darwin') {
+    const { stdout } = await run('ps', ['-p', String(pid), '-o', 'command='], { timeout: 10_000 })
+    const args = stdout.trim()
+    return /(?:^|\s)serve-web(?:\s|$)/.test(args) && args.includes(paths.token)
+  }
+  return false
 }
 
 function validPort(port: number) {
@@ -105,10 +134,18 @@ export async function runningState(paths: WorkspacePaths): Promise<ServerState |
 export async function stopServer(paths: WorkspacePaths) {
   const state = await runningState(paths)
   if (state && (await owned(paths, state.pid))) {
-    await run('taskkill.exe', ['/PID', String(state.pid), '/T', '/F'], {
-      windowsHide: true,
-      timeout: 15_000,
-    })
+    if (process.platform === 'win32') {
+      await run('taskkill.exe', ['/PID', String(state.pid), '/T', '/F'], {
+        windowsHide: true,
+        timeout: 15_000,
+      })
+    } else if (process.platform === 'darwin') {
+      try {
+        process.kill(-state.pid, 'SIGTERM')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      }
+    }
   }
   for (const file of [paths.token, paths.state, paths.stdout, paths.stderr])
     await rm(file, { force: true })
@@ -137,7 +174,7 @@ async function spawnServer(paths: WorkspacePaths, profile: Profile, port: number
         ],
         {
           detached: true,
-          windowsHide: true,
+          windowsHide: process.platform === 'win32',
           cwd: paths.dir,
           stdio: ['ignore', out.fd, err.fd],
         },

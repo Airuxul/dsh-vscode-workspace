@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "VS Code 工作区",
-    "description": "在 DSH 右侧栏打开本机 VS Code Web，并用 Ctrl+L 将选中代码追加到当前草稿。"
+    "description": "在 Windows 或 macOS 的 DSH 右侧栏打开本机 VS Code Web，并将选中代码追加到当前草稿。"
   }
 }

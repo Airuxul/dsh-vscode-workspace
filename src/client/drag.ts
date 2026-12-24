@@ -25,6 +25,8 @@ function asPath(value: unknown) {
       return
     }
   }
+  if (path.startsWith('/') && !path.startsWith('//') && !/^\/[a-z]:[\\/]/i.test(path))
+    return path
   path = path.replace(/^\/(?=[a-z]:[\\/])/i, '').replaceAll('/', '\\')
   if (/^(?:[a-z]:\\|\\\\)/i.test(path)) return path
 }

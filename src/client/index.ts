@@ -11,7 +11,7 @@ const messages = {
   zh: {
     title: '在 DSH 右侧栏打开当前项目的 VS Code Web',
     opening: '正在打开…',
-    notStarted: '请先让 DSH 启动当前项目的 VS Code Web。',
+    notStarted: 'VS Code Web 尚未启动，请点击重试。',
     added: '已追加到草稿',
     unavailable: 'VS Code Web 暂时不可用',
     citationFailed: '无法跳转，请检查工作区、文件、行号和 VS Code 连接。',
@@ -21,7 +21,7 @@ const messages = {
   en: {
     title: 'Open VS Code Web in the right sidebar',
     opening: 'Opening…',
-    notStarted: 'Ask DSH to start VS Code Web for this project first.',
+    notStarted: 'VS Code Web has not started yet. Click to retry.',
     added: 'Added to draft',
     unavailable: 'VS Code Web is unavailable',
     citationFailed: 'Check the workspace, file, line and VS Code connection.',
@@ -120,7 +120,7 @@ function control(react: ReactApi, ctx: Context, t: Translate) {
         opening = true
         report('opening')
         try {
-          const { root, url } = await api.url(citation)
+          const { root, url } = citation ? await api.url(citation) : await api.open()
           if (!current()) return
           const origin = url ? new URL(url).origin : undefined
           if (!url || origin !== state?.origin || root !== state?.root) reset()

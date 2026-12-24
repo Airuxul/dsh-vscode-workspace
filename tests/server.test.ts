@@ -4,9 +4,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { instance, resolveRoot, ServerManager } from '../src/host/server/index.ts'
+import { instance, resolveRoot, ServerManager, workspaceFolder } from '../src/host/server/index.ts'
 import { installBridge } from '../src/host/server/install.ts'
-import { discoverPort } from '../src/host/server/process.ts'
+import { discoverPort, findCli } from '../src/host/server/process.ts'
+import { execute } from '../src/host/workspace.ts'
 
 async function fixture(t: TestContext) {
   const dir = await mkdtemp(path.join(tmpdir(), 'dsh-server-'))
@@ -24,6 +25,39 @@ test('Unity parent and Client resolve to the same workspace', async (t) => {
   await writeFile(path.join(settings, 'ProjectVersion.txt'), '')
   assert.equal(resolveRoot(paths.root), resolveRoot(client))
   assert.throws(() => resolveRoot('.'), /absolute/)
+})
+
+test('workspace identity folds path case on Windows only', () => {
+  const dir = path.join(tmpdir(), 'Dsh-Mac-Case')
+  const local = path.join(tmpdir(), 'Library', 'Application Support')
+  const paths = instance(dir, local)
+  assert.equal(paths.home, path.join(local, 'DshVscodeWorkspace'))
+  const upper = instance(dir, path.join(tmpdir(), 'data')).dir
+  const lower = instance(dir.toLowerCase(), path.join(tmpdir(), 'data')).dir
+  assert.equal(upper === lower, process.platform === 'win32')
+})
+
+test('macOS finds an explicitly configured VS Code CLI', async (t) => {
+  const dir = path.join(tmpdir(), `vscode-cli-${process.pid}-${Date.now()}`)
+  const cli = path.join(dir, 'code')
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await mkdir(dir, { recursive: true })
+  await writeFile(cli, '')
+  assert.equal(findCli('darwin', { VSCODE_CLI: cli, PATH: '' }), cli)
+})
+
+test('workspace URL folder uses one leading slash on each platform', () => {
+  assert.equal(workspaceFolder('/Users/alice/Project', 'darwin'), '/Users/alice/Project')
+  assert.equal(workspaceFolder('C:\\Project', 'win32'), '/C:/Project')
+})
+
+test('macOS workspace status is available before accepting the server license', async (t) => {
+  const { paths } = await fixture(t)
+  assert.deepEqual(await execute(paths.root, { action: 'status' }), {
+    root: paths.root,
+    status: 'stopped',
+    message: `VS Code Web is stopped for ${paths.root}.`,
+  })
 })
 
 test('first start requires consent before writing data or launching anything', async (t) => {

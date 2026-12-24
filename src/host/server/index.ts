@@ -13,10 +13,15 @@ function checkProfile(state: ServerState | undefined, profile: Profile) {
   }
 }
 
+export function workspaceFolder(root: string, platform = process.platform) {
+  const normalized = root.replaceAll('\\', '/')
+  return platform === 'win32' ? '/' + normalized : normalized
+}
+
 async function ready(paths: WorkspacePaths, state?: ServerState) {
   if (!state?.port) throw new Error('No listener yet. Run start or status.')
   const url = new URL(`http://127.0.0.1:${state.port}/`)
-  url.searchParams.set('folder', '/' + paths.root.replaceAll('\\', '/'))
+  url.searchParams.set('folder', workspaceFolder(paths.root))
   url.searchParams.set('tkn', (await readFile(paths.token, 'utf8')).trim())
   const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(12_000) })
   await response.body?.cancel()

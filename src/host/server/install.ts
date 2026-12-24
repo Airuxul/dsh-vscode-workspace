@@ -59,7 +59,7 @@ async function latestBuild() {
   for (const name of await readdir(cache)) {
     if (!/^[a-f0-9]{40}$/.test(name)) continue
     const dir = path.join(cache, name)
-    const node = path.join(dir, 'node.exe')
+    const node = path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node')
     const script = path.join(dir, 'out', 'server-main.js')
     if (existsSync(node) && existsSync(script))
       builds.push({ node, script, time: (await stat(dir)).mtimeMs })

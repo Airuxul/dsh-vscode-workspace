@@ -24,13 +24,17 @@ export interface Rpc {
 
 export function workspaceApi(rpc: Rpc, sessionId: string, signal: AbortSignal) {
   async function call<T>(operation: string, body?: object): Promise<T> {
-    const timeout = AbortSignal.any([signal, AbortSignal.timeout(operation === 'citation' ? 60_000 : 15_000)])
+    const timeout = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(operation === 'open' ? 360_000 : operation === 'citation' ? 60_000 : 15_000),
+    ])
     const response = await rpc.call(rpcChannel, operation, { sessionId, ...body }, timeout)
     if (!response.ok) throw Error(response.error.message)
     return response.value as T
   }
   return {
     state: () => call<State>('state'),
+    open: () => call<{ root: string; url: string }>('open'),
     url: (target?: Citation) => call<{ root: string; url: string | null }>(target ? 'citation-url' : 'url', target),
     citation: (root: string, target: Citation) => call('citation', { root, ...target }),
     files: (paths: string[]) =>

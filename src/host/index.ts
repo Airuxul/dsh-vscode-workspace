@@ -4,7 +4,7 @@ import { actions, type ToolArgs } from './commands.ts'
 import { sendCommand } from './ipc.ts'
 import { acknowledge, pending } from './selections.ts'
 import { instance, resolveRoot, ServerManager } from './server/index.ts'
-import { execute } from './workspace.ts'
+import { execute, exclusive } from './workspace.ts'
 
 export const inject = ['connection', 'webServer', 'sessions', 'workingDirectory', 'tools']
 import { rpcChannel } from '../shared/protocol.ts'
@@ -53,6 +53,13 @@ async function dispatch(ctx: Host, operation: string, payload: unknown, signal: 
     }
     case 'url':
       return { root, url: await server.url() }
+    case 'open':
+      return exclusive(workspace.dir, async () => {
+        if (!(await server.status()).origin) await server.start(false)
+        const url = await server.url()
+        if (!url) throw Error('VS Code Web is still starting. Try opening it again shortly.')
+        return { root, url }
+      })
     case 'citation-url':
       citationCommand(root, { root, ...body })
       return { root, url: await server.url() }

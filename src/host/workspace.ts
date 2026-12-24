@@ -33,7 +33,6 @@ export async function exclusive<T>(dir: string, run: () => Promise<T>): Promise<
 }
 
 export async function execute(root: string, args: ToolArgs, signal?: AbortSignal) {
-  if (process.platform !== 'win32') throw Error('VS Code workspace requires Windows.')
   const workspace = instance(root)
   const server = new ServerManager(workspace)
   const result = (status: string, message: string) => ({ root, status, message })

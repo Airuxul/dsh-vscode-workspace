@@ -4,7 +4,7 @@
 
 ## 构建和安装
 
-运行环境：Windows、微软 VS Code（`bin` 在 PATH 中）、启用了右侧栏 Browser 的 DSH。开发使用 Node.js 24 和 npm；构建产物不依赖第三方 npm 运行库。接口按 DSH 0.3.0-rc.4 核对。
+运行环境：Windows 或 macOS、微软 VS Code（`code` 在 PATH 中；macOS 也会查找 `~/.vscode/cli/code` 和标准应用安装路径）、启用了右侧栏 Browser 的 DSH。开发使用 Node.js 24 和 npm；构建产物不依赖第三方 npm 运行库。接口从 DSH 0.3.0-rc.3 起兼容。
 
 ```sh
 npm ci
@@ -15,7 +15,7 @@ npm run verify
 
 ## 使用
 
-1. 在目标会话调用 `dsh_vscode_workspace`，`action: "start"`。首次使用需先明确接受 [Microsoft VS Code Server 许可](https://aka.ms/vscode-server-license)，之后才可传 `acceptLicense: true`。启动时可能下载 VS Code Server 和预设扩展。
+1. 在目标会话调用 `dsh_vscode_workspace`，`action: "start"`。首次使用需先明确接受 [Microsoft VS Code Server 许可](https://aka.ms/vscode-server-license)，之后才可传 `acceptLicense: true`。启动时可能下载 VS Code Server 和预设扩展。Windows 使用 `code-tunnel`；macOS 使用微软 VS Code 的 `code` CLI。
 2. 点击输入框旁的 **VS Code**。按钮和草稿只使用当前会话目录；若工具显式传入不同的 `root`，请切到相应工作目录的会话。传入 Unity 父目录时会识别其 `Client` 子项目。
 3. 在项目文件中选中代码，按 **Ctrl+L**，或在命令面板中运行 **DSH: 将选中代码添加到草稿**。也可以点击状态栏文件名，或从桌面端 VS Code 资源管理器拖放文件和文件夹到输入区。提交前请检查草稿。
 4. 保存工作后使用 `stop`。它会终止服务进程树并移除连接令牌，不会删除预设或已安装扩展。
@@ -23,6 +23,7 @@ npm run verify
 Windows 桌面端聚焦内嵌 VS Code 时，插件临时暂停 DSH 原生快捷键拦截，由 VS Code 按当前上下文解析按键。焦点回到 DSH 或面板隐藏后恢复拦截。切换焦点不会修改快捷键配置，系统保留键和 VS Code Web 自身限制仍然适用。
 
 VS Code Web 的 User 设置存放在浏览器侧，Remote 设置则位于服务端 `data/Machine/settings.json`。Bridge 通过 `vscode-userdata:` 接口将完整 User `settings.json` 与 `keybindings.json` 备份到 `%LOCALAPPDATA%/DshVscodeWorkspace/<项目标识>/user/`；服务重启或浏览器 Origin 变化后，只在 User 文件缺失或为空时恢复，不覆盖非空的现有用户配置。服务端口按项目分配并持久复用，让浏览器 Origin 尽量保持稳定；端口被其他进程占用时会选择并保存下一个可用端口。旧版 `editor-preferences.json` 仍作为兼容回退。
+旧版 `editor-preferences.json` 仍作为兼容回退；其中按项目保存的主题、侧边栏位置、字体、字号、自动换行、缩略图、行号和缩进偏好仅补回缺失值，不写入项目配置，也不覆盖用户已有的非空 User 设置。
 
 ## 工具操作
 

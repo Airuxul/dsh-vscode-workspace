@@ -40,6 +40,11 @@
         "key": "ctrl+l",
         "command": "dshWorkspace.addSelection",
         "when": "isWeb && editorTextFocus && dshWorkspace.selectionReady && !terminalFocus"
+      },
+      {
+        "key": "cmd+l",
+        "command": "dshWorkspace.addSelection",
+        "when": "isWeb && editorTextFocus && dshWorkspace.selectionReady && !terminalFocus"
       }
     ],
     "configurationDefaults": {

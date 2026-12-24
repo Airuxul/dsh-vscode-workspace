@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
+  },
   "exports": {
     ".": "./dist/host.js",
     "./client": "./dist/client.js",

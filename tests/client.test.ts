@@ -147,6 +147,15 @@ test('VS Code drag formats preserve source order and skip malformed entries', ()
   assert.deepEqual(parsePaths({ 'text/plain': 'hello\nfile:///C:/%GG' }), [])
 })
 
+test('VS Code drag formats accept macOS file URLs and POSIX paths', () => {
+  assert.deepEqual(parsePaths({ 'text/uri-list': 'file:///Users/alice/My%20Project/a.ts' }), [
+    '/Users/alice/My Project/a.ts',
+  ])
+  assert.deepEqual(parsePaths({ 'text/plain': '/Users/alice/My Project/a.ts' }), [
+    '/Users/alice/My Project/a.ts',
+  ])
+})
+
 test('RPC scopes claims to session and acknowledges the exact lease', async () => {
   const calls: unknown[] = []
   const api = workspaceApi(
