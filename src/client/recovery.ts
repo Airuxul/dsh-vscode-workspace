@@ -1,4 +1,4 @@
-import type { EditorShortcuts, Shortcuts } from './types.ts'
+import type { Dispose, EditorShortcuts, Shortcuts } from './types.ts'
 
 const leaseKey = 'dshVscodeWorkspace.shortcutLease.v1'
 
@@ -42,9 +42,20 @@ export async function recoverLease(shortcuts: Shortcuts, storage: LeaseStorage, 
   }
 }
 
-function editorFocused() {
-  const view = document.activeElement as (HTMLElement & { getURL(): string }) | null
-  if (!view?.matches('webview[data-vscode-origin]') || view.closest('[hidden]')) return false
+type EditorView = HTMLElement & { getURL(): string }
+
+function activeEditorView() {
+  // Electron focuses an internal iframe. Its webview owns the origin and visibility checks.
+  let active = document.activeElement
+  while (active) {
+    if (active.matches('webview[data-vscode-origin]')) return active as EditorView
+    active = active.shadowRoot?.activeElement ?? null
+  }
+  return null
+}
+
+function editorFocused(view: EditorView | null) {
+  if (!view || view.closest('[hidden]')) return false
   try {
     return view.getURL().startsWith(view.dataset.vscodeOrigin + '/')
   } catch {
@@ -53,8 +64,7 @@ function editorFocused() {
   }
 }
 
-export function installShortcuts(shortcuts: EditorShortcuts) {
-  if (shortcuts.runtime !== 'desktop' || shortcuts.platform !== 'windows') return () => {}
+function installDesktopFocus(shortcuts: EditorShortcuts) {
   const events = new AbortController()
   const { signal } = events
   let suspended = false
@@ -70,13 +80,13 @@ export function installShortcuts(shortcuts: EditorShortcuts) {
   const observer = new MutationObserver(() => sync())
   const sync = () => {
     observer.disconnect()
-    const view = document.activeElement
-    if (view?.matches('webview[data-vscode-origin]')) {
+    const view = activeEditorView()
+    if (view) {
       // Watch only the guest's ancestry, not every streamed message in the chat.
-      for (let node = view.parentElement; node; node = node.parentElement)
+      for (let node: HTMLElement | null = view; node; node = node.parentElement)
         observer.observe(node, { attributeFilter: ['hidden'], childList: true })
     }
-    setSuspended(!signal.aborted && editorFocused())
+    setSuspended(!signal.aborted && editorFocused(view))
   }
   const release = () => {
     observer.disconnect()
@@ -88,19 +98,46 @@ export function installShortcuts(shortcuts: EditorShortcuts) {
   window.addEventListener('focus', sync, { signal })
   window.addEventListener('pagehide', release, { signal })
   sync()
+  return () => {
+    events.abort()
+    release()
+  }
+}
 
+// Only the Windows v1 implementation parked bindings. Other desktops must
+// never apply Windows lease entries to their own active shortcut profile.
+function installWindowsShortcuts(shortcuts: EditorShortcuts) {
+  const stopFocus = installDesktopFocus(shortcuts)
+  const controller = new AbortController()
   const recover = () => {
     if (shortcuts.config.getSnapshot().status !== 'ready') return
     unsubscribe()
-    void recoverLease(shortcuts, window.localStorage, signal).catch((error) =>
+    void recoverLease(shortcuts, window.localStorage, controller.signal).catch((error) =>
       console.warn('[dsh-vscode-workspace] Legacy shortcut recovery failed', error),
     )
   }
   const unsubscribe = shortcuts.config.subscribe(recover)
   recover()
   return () => {
-    events.abort()
+    controller.abort()
     unsubscribe()
-    release()
+    stopFocus()
   }
+}
+
+type DesktopPlatform = 'macos' | 'windows' | 'linux'
+interface ShortcutStrategy {
+  install(shortcuts: EditorShortcuts): Dispose
+}
+
+const desktopFocusStrategy: ShortcutStrategy = { install: installDesktopFocus }
+const strategies: Readonly<Record<DesktopPlatform, ShortcutStrategy>> = {
+  macos: desktopFocusStrategy,
+  windows: { install: installWindowsShortcuts },
+  linux: desktopFocusStrategy,
+}
+
+export function installShortcuts(shortcuts: EditorShortcuts) {
+  if (shortcuts.runtime !== 'desktop' || !Object.hasOwn(strategies, shortcuts.platform)) return () => {}
+  return strategies[shortcuts.platform as DesktopPlatform].install(shortcuts)
 }

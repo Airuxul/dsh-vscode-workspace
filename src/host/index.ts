@@ -135,7 +135,7 @@ async function dispatch(ctx: Host, operation: string, payload: unknown, signal: 
     case 'open':
       return exclusive(workspace.dir, async () => {
         signal.throwIfAborted()
-        if (!(await server.status()).origin) await server.start(false)
+        if (!(await server.status()).origin) await server.start(false, true)
         const url = await server.url()
         if (!url) throw Error('VS Code Web is still starting. Try opening it again shortly.')
         return { ...settings, url, generation: (await server.status()).generation }

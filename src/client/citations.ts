@@ -1,4 +1,5 @@
 import { isCodeFile } from '../shared/citation.ts'
+import { pathStyle } from '../shared/path-style.ts'
 
 export type Citation = { file: string; line?: number; endLine?: number }
 type Block = { kind: string; text?: string }
@@ -9,6 +10,14 @@ export type ChatProps = {
 }
 
 const slash = (path: string) => path.replaceAll('\\', '/')
+
+export function citationLabel(file: string, root?: string) {
+  const path = slash(file)
+  if (!root) return path
+  const base = slash(root).replace(/\/$/, '') + '/'
+  const style = pathStyle(root)
+  return style.identity(path.slice(0, base.length)) === style.identity(base) ? path.slice(base.length) : path
+}
 
 // MarkdownFileLink keeps only the decoded path in title. Match that exact path
 // in this assistant step, never treating the link label as a file or command.
@@ -73,12 +82,9 @@ export function installCitations(
     if (!target) return
     if (event.type === 'mouseover') {
       restore()
-      const base = slash(root() ?? '').replace(/\/$/, '') + '/'
-      const path = slash(file)
-      const relative = path.toLowerCase().startsWith(base.toLowerCase()) ? path.slice(base.length) : path
       const hint =
         'VS Code Web · ' +
-        relative +
+        citationLabel(file, root()) +
         (target.line ? ':' + target.line : '') +
         (target.endLine ? '–' + target.endLine : '')
       hover = { button, original: file, hint }

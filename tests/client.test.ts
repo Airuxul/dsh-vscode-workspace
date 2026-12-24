@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { workspaceApi, workspaceTabKey } from '../src/client/api.ts'
+import { citationLabel } from '../src/client/citations.ts'
 import { parsePaths } from '../src/client/drag.ts'
 import { editorLocaleScript, editorPool, openEditor } from '../src/client/editors.ts'
 import { installShortcuts, recoverLease } from '../src/client/recovery.ts'
@@ -47,7 +48,7 @@ test('Web reload defaults to English without replacing a chosen display language
   assert.equal(reloads, 2)
 })
 
-test('A and B keep their own sidebar slots but share one live editor until the last tab closes', () => {
+test('A and B keep their own sidebar slots but share one live editor until the last tab closes', async () => {
   let created = 0,
     disposed = 0
   const acquire = editorPool(
@@ -69,28 +70,50 @@ test('A and B keep their own sidebar slots but share one live editor until the l
       },
     },
     sidebarRight: {
-      openContent(_kind: string, target: { url: string; account: string }, { key }: { key: string }) {
+      openContent(_kind: string, target: Parameters<typeof acquire>[0], { key }: { key: string }) {
+        assert.equal(target.url, 'http://127.0.0.1:51000')
         const slot = active + key
         if (!tabs.has(slot)) tabs.set(slot, acquire(target))
       },
     },
   } as unknown as Context
   const url = 'http://127.0.0.1:51000/?folder=/C:/game&tkn=test'
-  for (active of ['A', 'A', 'B', 'B', 'A']) openEditor(ctx, active, url)
+  for (active of ['A', 'A', 'B', 'B', 'A']) openEditor(ctx, active, url, 'C:/game', 'one')
   assert.equal(tabs.size, 2)
   assert.equal(created, 1)
   active = 'C'
-  openEditor(ctx, active, url)
+  openEditor(ctx, active, url, 'C:/game', 'one')
   assert.equal(created, 2)
   const [a, b, c] = tabs.values()
   assert.equal(a.page, b.page)
   assert.notEqual(a.page, c.page)
+  const afterRestart = acquire({
+    account: 'cwd:C:/game',
+    root: 'C:/game',
+    url: new URL(url).origin,
+    generation: 'two',
+  })
+  assert.notEqual(afterRestart.page, a.page)
+  afterRestart.release()
   a.release()
   assert.equal(disposed, 0)
   b.release()
+  b.release()
+  const remounted = acquire({
+    account: 'cwd:C:/game',
+    root: 'C:/game',
+    url: new URL(url).origin,
+    generation: 'one',
+  })
+  await Promise.resolve()
+  assert.equal(remounted.page, a.page)
   assert.equal(disposed, 1)
-  c.release()
+  remounted.release()
+  await Promise.resolve()
   assert.equal(disposed, 2)
+  c.release()
+  await Promise.resolve()
+  assert.equal(disposed, 3)
 })
 
 test('sidebar reuses a server tab without keying on its token or sharing other ports', () => {
@@ -154,6 +177,14 @@ test('VS Code drag formats accept macOS file URLs and POSIX paths', () => {
   assert.deepEqual(parsePaths({ 'text/plain': '/Users/alice/My Project/a.ts' }), [
     '/Users/alice/My Project/a.ts',
   ])
+})
+
+test('citation labels use the workspace path style, not the browser OS', () => {
+  assert.equal(citationLabel('/Users/Game/A.cs', '/Users/Game'), 'A.cs')
+  assert.equal(citationLabel('/Users/game/A.cs', '/Users/Game'), '/Users/game/A.cs')
+  assert.equal(citationLabel('/Users/Game2/A.cs', '/Users/Game'), '/Users/Game2/A.cs')
+  assert.equal(citationLabel('C:/game/A.cs', 'c:\\Game'), 'A.cs')
+  assert.equal(citationLabel('\\\\SERVER\\Game\\A.cs', '//server/game'), 'A.cs')
 })
 
 test('RPC scopes claims to session and acknowledges the exact lease', async () => {
@@ -242,58 +273,101 @@ test('empty, expired, mismatched and switched-session responses never edit draft
   assert.deepEqual(acks, ['failed'])
 })
 
-test('native suppression follows only visible VS Code focus without editing preferences', (t) => {
-  const calls: boolean[] = []
-  const origin = 'http://127.0.0.1:51000'
-  let url = 'about:blank'
-  let hidden = false
-  const view = {
-    matches: () => true, dataset: { vscodeOrigin: origin }, parentElement: {},
-    closest: () => hidden, getURL: () => url,
-  }
-  const doc = Object.assign(new EventTarget(), { activeElement: null as typeof view | null })
-  const win = Object.assign(new EventTarget(), { localStorage: { getItem: () => null } })
-  let changed!: () => void
-  class Observer {
-    constructor(callback: () => void) { changed = callback }
-    observe() {}
-    disconnect() {}
-  }
-  for (const [name, value] of Object.entries({ document: doc, window: win, MutationObserver: Observer })) {
-    const old = Object.getOwnPropertyDescriptor(globalThis, name)
-    Object.defineProperty(globalThis, name, { value, configurable: true })
-    t.after(() => {
-      if (old) Object.defineProperty(globalThis, name, old)
-      else Reflect.deleteProperty(globalThis, name)
+test('native suppression follows visible VS Code focus on every desktop platform', (t) => {
+  for (const platform of ['windows', 'macos', 'linux'] as const) {
+    const calls: boolean[] = []
+    const origin = 'http://127.0.0.1:51000'
+    let url = 'about:blank'
+    let hidden = false
+    const view = {
+      matches: () => true,
+      dataset: { vscodeOrigin: origin },
+      parentElement: {},
+      closest: () => hidden,
+      getURL: () => url,
+    }
+    const doc = Object.assign(new EventTarget(), { activeElement: null as typeof view | null })
+    const win = Object.assign(new EventTarget(), { localStorage: { getItem: () => null } })
+    let changed!: () => void
+    class Observer {
+      constructor(callback: () => void) {
+        changed = callback
+      }
+      observe() {}
+      disconnect() {}
+    }
+    for (const [name, value] of Object.entries({
+      document: doc,
+      window: win,
+      MutationObserver: Observer,
+    })) {
+      const old = Object.getOwnPropertyDescriptor(globalThis, name)
+      Object.defineProperty(globalThis, name, { value, configurable: true })
+      t.after(() => {
+        if (old) Object.defineProperty(globalThis, name, old)
+        else Reflect.deleteProperty(globalThis, name)
+      })
+    }
+    let subscriptions = 0
+    const dispose = installShortcuts({
+      runtime: 'desktop',
+      platform,
+      config: {
+        subscribe() {
+          subscriptions++
+          return () => {}
+        },
+        getSnapshot: () => ({ status: 'ready', revision: 1 }),
+      },
+      async edit() {
+        assert.fail('must not rewrite bindings')
+      },
+      async recording(active) {
+        calls.push(active)
+      },
     })
+    assert.equal(subscriptions, platform === 'windows' ? 1 : 0)
+    doc.activeElement = view
+    doc.dispatchEvent(new Event('focus'))
+    assert.deepEqual(calls, [])
+    url = origin + '/'
+    doc.dispatchEvent(new Event('dom-ready'))
+    doc.dispatchEvent(new Event('focus'))
+    assert.deepEqual(calls, [true], platform)
+    hidden = true
+    changed()
+    hidden = false
+    changed()
+    doc.activeElement = null
+    doc.dispatchEvent(new Event('blur'))
+    assert.deepEqual(calls, [true, false, true, false], platform)
+    // Real Electron trace: host blur, then webview focus with its internal frame active.
+    win.dispatchEvent(new Event('blur'))
+    doc.activeElement = view
+    Object.assign(view, { shadowRoot: { activeElement: { matches: () => false } } })
+    win.dispatchEvent(new Event('blur'))
+    doc.dispatchEvent(new Event('focus'))
+    changed()
+    assert.deepEqual(calls, [true, false, true, false, true], `${platform}: inner guest focus`)
+    url = 'http://127.0.0.1:51001/'
+    doc.dispatchEvent(new Event('did-navigate'))
+    assert.equal(calls.at(-1), false, 'navigation away releases interception suppression')
+    url = origin + '/'
+    doc.dispatchEvent(new Event('dom-ready'))
+    assert.equal(calls.at(-1), true)
+    doc.activeElement = null
+    win.dispatchEvent(new Event('focus'))
+    doc.dispatchEvent(new Event('blur'))
+    assert.equal(calls.at(-1), false, 'returning to DSH restores native shortcuts')
+    calls.length = 0
+    doc.activeElement = view
+    doc.dispatchEvent(new Event('focus'))
+    win.dispatchEvent(new Event('blur'))
+    win.dispatchEvent(new Event('focus'))
+    dispose()
+    doc.dispatchEvent(new Event('focus'))
+    assert.deepEqual(calls, [true, false, true, false], platform)
   }
-  const dispose = installShortcuts({
-    runtime: 'desktop', platform: 'windows',
-    config: { subscribe: () => () => {}, getSnapshot: () => ({ status: 'ready', revision: 1 }) },
-    async edit() { assert.fail('must not rewrite bindings') },
-    async recording(active) { calls.push(active) },
-  })
-  doc.activeElement = view
-  doc.dispatchEvent(new Event('focus'))
-  assert.deepEqual(calls, [])
-  url = origin + '/'
-  doc.dispatchEvent(new Event('dom-ready'))
-  doc.dispatchEvent(new Event('focus'))
-  assert.deepEqual(calls, [true])
-  hidden = true
-  changed()
-  hidden = false
-  changed()
-  doc.activeElement = null
-  doc.dispatchEvent(new Event('blur'))
-  assert.deepEqual(calls, [true, false, true, false])
-  doc.activeElement = view
-  doc.dispatchEvent(new Event('focus'))
-  win.dispatchEvent(new Event('blur'))
-  win.dispatchEvent(new Event('focus'))
-  dispose()
-  doc.dispatchEvent(new Event('focus'))
-  assert.deepEqual(calls, [true, false, true, false, true, false, true, false])
 })
 
 test('legacy recovery restores only null overrides and retains failed leases', async () => {

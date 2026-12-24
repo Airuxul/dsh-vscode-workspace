@@ -1,3 +1,4 @@
+import { pathStyle } from '../shared/path-style.ts'
 import { fileReference } from './references.ts'
 import { canReceive } from './selections.ts'
 import type { WorkspaceApi } from './api.ts'
@@ -25,10 +26,7 @@ function asPath(value: unknown) {
       return
     }
   }
-  if (path.startsWith('/') && !path.startsWith('//') && !/^\/[a-z]:[\\/]/i.test(path))
-    return path
-  path = path.replace(/^\/(?=[a-z]:[\\/])/i, '').replaceAll('/', '\\')
-  if (/^(?:[a-z]:\\|\\\\)/i.test(path)) return path
+  return pathStyle(path).fromDrop(path)
 }
 
 export function parsePaths(data: Payload): string[] {
@@ -55,7 +53,7 @@ export function parsePaths(data: Payload): string[] {
   return []
 }
 
-interface Webview extends HTMLElement {
+export interface Webview extends HTMLElement {
   getURL(): string
   executeJavaScript(script: string): Promise<unknown>
 }
@@ -102,9 +100,8 @@ function guest(origin: string, key: string, types: string[], remove: boolean) {
   window.addEventListener('dragend', () => console.debug(key + ':end'), { signal })
 }
 
-function observeGuests(origin: string, begin: (view: Webview | null) => void) {
+function observeGuest(origin: string, view: Webview | undefined, begin: (view: Webview | null) => void) {
   const key = '__dshDrag_' + crypto.randomUUID()
-  const views = new Map<Webview, () => void>()
   const script = (remove: boolean) =>
     `(${guest.toString()})(${JSON.stringify(origin)},${JSON.stringify(key)},${JSON.stringify(formats)},${remove})`
   const connect = (view: Webview) => {
@@ -127,50 +124,29 @@ function observeGuests(origin: string, begin: (view: Webview | null) => void) {
       'console-message',
       (event) => {
         const { message } = event as Event & { message: string }
-        if (!matches()) return
+        if ((message !== key + ':start' && message !== key + ':end') || !matches()) return
         if (message === key + ':start') begin(view)
         if (message === key + ':end') begin(null)
       },
       { signal: events.signal },
     )
     install()
-    views.set(view, () => {
+    return () => {
       events.abort()
       if (matches())
         void view.executeJavaScript(script(true)).catch(() => {
           /* guest already closed */
         })
-      views.delete(view)
-    })
+    }
   }
-  const selector = 'webview[data-sidebar-browser-frame]'
-  const scan = () => {
-    for (const [view, dispose] of views) if (!view.isConnected) dispose()
-    document.querySelectorAll<Webview>(selector).forEach((view) => {
-      if (!views.has(view) && typeof view.executeJavaScript === 'function') connect(view)
-    })
-  }
-  const observer = new MutationObserver((records) => {
-    if (
-      records.some((record) =>
-        Array.from(record.addedNodes).some(
-          (node) => node instanceof Element && (node.matches(selector) || node.querySelector(selector)),
-        ),
-      ) ||
-      [...views.keys()].some((view) => !view.isConnected)
-    )
-      scan()
-  })
-  observer.observe(document.body, { childList: true, subtree: true })
-  scan()
+  const disconnect = view && connect(view)
   return {
     read: async (view: Webview) => {
       const data = await view.executeJavaScript(`window[${JSON.stringify(key)}]?.data`)
       return data ? parsePaths(data as Payload) : []
     },
     dispose() {
-      observer.disconnect()
-      views.forEach((dispose) => dispose())
+      disconnect?.()
     },
   }
 }
@@ -178,6 +154,7 @@ function observeGuests(origin: string, begin: (view: Webview | null) => void) {
 export function installDrop(
   origin: string,
   root: string,
+  guestView: Webview | undefined,
   api: WorkspaceApi,
   input: Input,
   current: () => boolean,
@@ -187,7 +164,7 @@ export function installDrop(
   const events = new AbortController()
   const { signal } = events
   let active: { view: Webview; expires: number } | null = null
-  const guests = observeGuests(origin, (view) => {
+  const guests = observeGuest(origin, guestView, (view) => {
     active = view ? { view, expires: Date.now() + 15_000 } : null
     if (!view) hint(false)
   })

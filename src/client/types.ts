@@ -60,7 +60,7 @@ export interface Context extends Effects {
     mounted: Snapshot<string | null>
     openContent(
       tab: 'vscode-workspace',
-      content: { url: string; account: string },
+      content: { url: string; account: string; root: string; generation: string },
       options: { key: string },
     ): void
     openTab(tab: 'browser', options: { params: { url: string } }): void
