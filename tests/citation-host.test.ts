@@ -83,7 +83,7 @@ test('owner RPC binds the resolved session root and waits for a cold bridge', as
     },
     tools: { register: () => () => {} },
     sessions: { get: (id) => (id === 'current' ? {} : undefined) },
-    workingDirectory: { get: () => repo },
+    workingDirectory: { get: () => root },
     connection: {
       rpc: {
         handle: (_, h) => {
@@ -113,7 +113,10 @@ test('owner RPC binds the resolved session root and waits for a cold bridge', as
     })
   assert.match(JSON.stringify(await prepare('other.md')), /source code/)
   assert.equal(url.mock.callCount(), 0)
-  assert.deepEqual(await prepare(file), { ok: true, value: { root, url: null } })
+  assert.deepEqual(await prepare(file), {
+    ok: true,
+    value: { root, url: null, links: true, drop: true, generation: undefined },
+  })
   const status = t.mock.method(ServerManager.prototype, 'status', async function (this: ServerManager) {
     Object.assign(this.paths, { queue })
     return { running: true, origin: 'http://127.0.0.1' }

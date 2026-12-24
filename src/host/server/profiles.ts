@@ -89,6 +89,7 @@ export async function resolveProfile(paths: WorkspacePaths, requested?: string) 
   return {
     config,
     choice,
+    boundPreset: typeof binding.choice === 'string' ? binding.choice : 'auto',
     detected,
     available: Object.keys(presets),
     ...preset,

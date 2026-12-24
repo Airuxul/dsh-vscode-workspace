@@ -25,7 +25,11 @@ interface SessionScope {
   get(key: 'conversation'): { input: { for(scope: SessionScope): Input } } | undefined
 }
 export interface ReactApi {
-  createElement(type: string, props: object, ...children: unknown[]): unknown
+  createElement<P extends object>(
+    type: string | ((props: P) => unknown),
+    props: P,
+    ...children: unknown[]
+  ): unknown
   useEffect(effect: () => Dispose, dependencies: readonly unknown[]): void
   useLayoutEffect(effect: () => Dispose | void, dependencies: readonly unknown[]): void
   useState<T>(initial: T): [T, (value: T) => void]

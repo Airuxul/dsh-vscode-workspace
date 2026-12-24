@@ -2,12 +2,13 @@ import path from 'node:path'
 import { workspaceEntry, lineNumber } from '../shared/paths.ts'
 import { editorActions, type EditorCommand } from '../shared/protocol.ts'
 
-export const actions = [...editorActions, 'start', 'stop', 'status', 'profile'] as const
+export const actions = [...editorActions, 'start', 'stop', 'status', 'profile', 'settings'] as const
 export type ToolArgs = {
   action: (typeof actions)[number]
   root?: string
   acceptLicense?: boolean
   choice?: string
+  settings?: Partial<import('../shared/settings.ts').Settings>
   file?: string
   other?: string
   query?: string
